@@ -7,6 +7,12 @@ import { calculateARPARiskScore } from '../services/arpaService.js';
 
 const router = express.Router();
 
+// Socket.IO instance (will be set by server.js)
+let io = null;
+export const setSocketIO = (socketIO) => {
+  io = socketIO;
+};
+
 // Track medication adherence (P4.6)
 // Patient reports medication taken/missed → save to medication_adherence (D4)
 router.post('/', authenticateToken, async (req, res) => {
@@ -226,6 +232,20 @@ router.post('/', authenticateToken, async (req, res) => {
       });
     }
 
+    // Emit real-time update via Socket.IO to patient room
+    if (io) {
+      io.to(`patient_${patient_id}`).emit('medicationAdherenceUpdated', {
+        adherence_id,
+        prescription_id,
+        patient_id,
+        adherence_date,
+        taken,
+        adherence_percentage: parseFloat(adherencePercentage),
+        total_expected_doses: totalExpectedDoses,
+        taken_doses: newTakenDoses,
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: `Medication adherence ${taken ? 'recorded' : 'marked as missed'} successfully`,
@@ -241,27 +261,49 @@ router.post('/', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Error recording medication adherence:', error);
+    console.error('Error stack:', error.stack);
+
+    // Check for database connection errors
+    let errorMessage = 'Failed to record medication adherence';
+    let statusCode = 500;
+    
+    if (error.code === 'ECONNREFUSED' || error.code === 'ETIMEDOUT') {
+      errorMessage = 'Database connection error. Please check if the database server is running.';
+      statusCode = 503; // Service Unavailable
+    } else if (error.code === 'ER_NO_SUCH_TABLE') {
+      errorMessage = 'Database table not found. Please check database schema.';
+      statusCode = 500;
+    } else if (error.code === 'ER_ACCESS_DENIED_ERROR') {
+      errorMessage = 'Database access denied. Please check database credentials.';
+      statusCode = 500;
+    } else if (error.message) {
+      errorMessage = `Database error: ${error.message}`;
+    }
 
     // Log failed audit entry
     if (userInfo) {
-      await logAudit({
-        user_id: userInfo.user_id,
-        user_name: userInfo.user_name,
-        user_role: userInfo.user_role,
-        action: 'ADHERENCE_RECORD',
-        module: 'Medication Adherence',
-        entity_type: 'medication_adherence',
-        status: 'failed',
-        error_message: error.message,
-        ip_address: getClientIp(req),
-        user_agent: req.headers['user-agent'],
-      });
+      try {
+        await logAudit({
+          user_id: userInfo.user_id,
+          user_name: userInfo.user_name,
+          user_role: userInfo.user_role,
+          action: 'ADHERENCE_RECORD',
+          module: 'Medication Adherence',
+          entity_type: 'medication_adherence',
+          status: 'failed',
+          error_message: error.message || error.toString(),
+          ip_address: getClientIp(req),
+          user_agent: req.headers['user-agent'],
+        });
+      } catch (auditError) {
+        console.error('Failed to log audit entry:', auditError);
+      }
     }
 
-    res.status(500).json({
+    res.status(statusCode).json({
       success: false,
-      message: 'Failed to record medication adherence',
-      error: error.message,
+      message: errorMessage,
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined,
     });
   }
 });
@@ -338,12 +380,27 @@ router.get('/', authenticateToken, async (req, res) => {
 
     const [adherenceRecords] = await db.query(query, params);
 
+    // Handle case where table might be empty or not exist
+    if (!adherenceRecords || adherenceRecords.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+        summary: {
+          total_records: 0,
+          taken_records: 0,
+          missed_records: 0,
+          overall_adherence_percentage: 0,
+        },
+      });
+    }
+
     // Ensure adherence_percentage is a number
     const processedRecords = adherenceRecords.map(record => ({
       ...record,
       adherence_percentage: record.adherence_percentage !== null && record.adherence_percentage !== undefined
         ? parseFloat(record.adherence_percentage)
         : null,
+      taken: record.taken === 1 || record.taken === true,
     }));
 
     // Calculate overall adherence percentage
@@ -352,7 +409,7 @@ router.get('/', authenticateToken, async (req, res) => {
 
     processedRecords.forEach((record) => {
       totalRecords++;
-      if (record.taken) {
+      if (record.taken === true || record.taken === 1) {
         takenRecords++;
       }
     });
@@ -371,6 +428,19 @@ router.get('/', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching adherence records:', error);
+    // If table doesn't exist, return empty results instead of error
+    if (error.message && error.message.includes("doesn't exist")) {
+      return res.json({
+        success: true,
+        data: [],
+        summary: {
+          total_records: 0,
+          taken_records: 0,
+          missed_records: 0,
+          overall_adherence_percentage: 0,
+        },
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to fetch adherence records',
@@ -380,7 +450,7 @@ router.get('/', authenticateToken, async (req, res) => {
 });
 
 // Get adherence records for a prescription
-router.get('/prescription/:prescription_id', async (req, res) => {
+router.get('/prescription/:prescription_id', authenticateToken, async (req, res) => {
   try {
     const { prescription_id } = req.params;
 
@@ -409,7 +479,7 @@ router.get('/prescription/:prescription_id', async (req, res) => {
 });
 
 // Get adherence records for a patient
-router.get('/patient/:patient_id', async (req, res) => {
+router.get('/patient/:patient_id', authenticateToken, async (req, res) => {
   try {
     const { patient_id } = req.params;
     const { start_date, end_date } = req.query;
@@ -437,13 +507,27 @@ router.get('/patient/:patient_id', async (req, res) => {
 
     const [adherenceRecords] = await db.query(query, params);
 
+    // Handle case where table might be empty
+    if (!adherenceRecords || adherenceRecords.length === 0) {
+      return res.json({
+        success: true,
+        data: [],
+        summary: {
+          total_records: 0,
+          taken_records: 0,
+          missed_records: 0,
+          overall_adherence_percentage: 0,
+        },
+      });
+    }
+
     // Calculate overall adherence percentage
     let totalRecords = 0;
     let takenRecords = 0;
 
     adherenceRecords.forEach((record) => {
       totalRecords++;
-      if (record.taken) {
+      if (record.taken === 1 || record.taken === true) {
         takenRecords++;
       }
     });
@@ -462,6 +546,19 @@ router.get('/patient/:patient_id', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching patient adherence records:', error);
+    // If table doesn't exist, return empty results instead of error
+    if (error.message && error.message.includes("doesn't exist")) {
+      return res.json({
+        success: true,
+        data: [],
+        summary: {
+          total_records: 0,
+          taken_records: 0,
+          missed_records: 0,
+          overall_adherence_percentage: 0,
+        },
+      });
+    }
     res.status(500).json({
       success: false,
       message: 'Failed to fetch patient adherence records',
@@ -471,7 +568,7 @@ router.get('/patient/:patient_id', async (req, res) => {
 });
 
 // Get adherence statistics for a prescription
-router.get('/prescription/:prescription_id/statistics', async (req, res) => {
+router.get('/prescription/:prescription_id/statistics', authenticateToken, async (req, res) => {
   try {
     const { prescription_id } = req.params;
 
@@ -591,7 +688,7 @@ router.get('/reminders', authenticateToken, async (req, res) => {
 });
 
 // Create medication reminder
-router.post('/reminders', async (req, res) => {
+router.post('/reminders', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {
@@ -659,6 +756,10 @@ router.post('/reminders', async (req, res) => {
 
     const reminder_id = uuidv4();
 
+    // Ensure dosage is not null (database constraint requires NOT NULL)
+    // Use empty string as default if dosage is not provided
+    const dosageValue = (dosage && dosage.trim()) ? dosage.trim() : '';
+
     // Insert reminder using all available columns from SQL structure
     await db.query(
       `INSERT INTO medication_reminders (
@@ -671,7 +772,7 @@ router.post('/reminders', async (req, res) => {
         prescription_id || null,
         patient_id,
         medication_name,
-        dosage || null,
+        dosageValue,
         frequency,
         formattedTime,
         sound_preference || 'default',
@@ -753,7 +854,7 @@ router.post('/reminders', async (req, res) => {
 });
 
 // Update medication reminder
-router.put('/reminders/:id', async (req, res) => {
+router.put('/reminders/:id', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {
@@ -930,7 +1031,7 @@ router.put('/reminders/:id', async (req, res) => {
 });
 
 // Delete medication reminder
-router.delete('/reminders/:id', async (req, res) => {
+router.delete('/reminders/:id', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {
@@ -1015,7 +1116,7 @@ router.delete('/reminders/:id', async (req, res) => {
 });
 
 // Acknowledge medication reminder
-router.post('/reminders/:id/acknowledge', async (req, res) => {
+router.post('/reminders/:id/acknowledge', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {
@@ -1127,7 +1228,7 @@ router.post('/reminders/:id/acknowledge', async (req, res) => {
 });
 
 // Toggle medication reminder active status
-router.put('/reminders/:id/toggle', async (req, res) => {
+router.put('/reminders/:id/toggle', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {

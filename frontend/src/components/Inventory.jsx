@@ -3,7 +3,7 @@ import { X, Check, Plus, Search, Filter, AlertCircle, Edit, Package } from 'luci
 
 const API_BASE_URL = 'http://localhost:5000/api';
 
-const Inventory = () => {
+const Inventory = ({ socket }) => {
   const [inventory, setInventory] = useState([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterType, setFilterType] = useState('all');
@@ -23,6 +23,30 @@ const Inventory = () => {
     fetchMedications();
     fetchInventoryAlerts();
   }, []);
+
+  // Real-time updates via Socket.IO
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleInventoryUpdate = (data) => {
+      console.log('📦 Inventory updated:', data);
+      fetchInventory(); // Refresh inventory list
+      fetchInventoryAlerts(); // Refresh alerts
+    };
+
+    const handleAlertGenerated = (data) => {
+      console.log('🔔 New inventory alert generated:', data);
+      fetchInventoryAlerts(); // Refresh alerts
+    };
+
+    socket.on('inventoryUpdated', handleInventoryUpdate);
+    socket.on('inventoryAlertGenerated', handleAlertGenerated);
+
+    return () => {
+      socket.off('inventoryUpdated', handleInventoryUpdate);
+      socket.off('inventoryAlertGenerated', handleAlertGenerated);
+    };
+  }, [socket]);
 
   // Fetch inventory alerts
   const fetchInventoryAlerts = async () => {

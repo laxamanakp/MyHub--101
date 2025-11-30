@@ -7,6 +7,14 @@ import { logAudit, getUserInfoForAudit, getClientIp } from '../utils/auditLogger
 
 const router = express.Router();
 
+// Socket.IO instance (will be set by server.js)
+let io = null;
+
+// Function to set Socket.IO instance
+export const setSocketIO = (socketIO) => {
+  io = socketIO;
+};
+
 // Apply authentication to all routes
 router.use(authenticateToken);
 
@@ -15,46 +23,110 @@ router.get('/', async (req, res) => {
   try {
     const { search, status, facility_id, patient_id } = req.query;
 
+    // First, check if the refill_requests table exists and get column info
+    let columnNames = [];
+    let primaryKeyColumn = 'refill_id';
+    let hasSubmittedAt = false;
+    let hasCreatedAt = false;
+    let userNameSelect = 'u_dispensed.full_name as dispensed_by_name, u_created.full_name as created_by_name';
+    
+    try {
+      const [tables] = await db.query(`
+        SELECT TABLE_NAME 
+        FROM information_schema.TABLES 
+        WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'refill_requests'
+      `);
+      
+      if (tables.length === 0) {
+        // Table doesn't exist, return empty array
+        return res.json({
+          success: true,
+          data: [],
+        });
+      }
+
+      // Check which columns exist in the refill_requests table
+      const [columns] = await db.query(`
+        SELECT COLUMN_NAME 
+        FROM information_schema.COLUMNS 
+        WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'refill_requests'
+      `);
+      columnNames = columns.map(col => col.COLUMN_NAME);
+      
+      // Determine primary key column name
+      primaryKeyColumn = columnNames.includes('refill_id') ? 'refill_id' : 
+                         (columnNames.includes('request_id') ? 'request_id' : 'refill_id');
+      
+      // Determine which timestamp column to use
+      hasSubmittedAt = columnNames.includes('submitted_at');
+      hasCreatedAt = columnNames.includes('created_at');
+      
+      // Check if users table has full_name or needs to use first_name + last_name
+      try {
+        const [userColumns] = await db.query(`
+          SELECT COLUMN_NAME 
+          FROM information_schema.COLUMNS 
+          WHERE TABLE_SCHEMA = DATABASE() 
+          AND TABLE_NAME = 'users'
+          AND COLUMN_NAME IN ('full_name', 'first_name', 'last_name')
+        `);
+        const userColumnNames = userColumns.map(col => col.COLUMN_NAME);
+        const hasFullName = userColumnNames.includes('full_name');
+        userNameSelect = hasFullName 
+          ? 'u_dispensed.full_name as dispensed_by_name, u_created.full_name as created_by_name'
+          : "CONCAT(COALESCE(u_dispensed.first_name, ''), ' ', COALESCE(u_dispensed.last_name, '')) as dispensed_by_name, CONCAT(COALESCE(u_created.first_name, ''), ' ', COALESCE(u_created.last_name, '')) as created_by_name";
+      } catch (userColError) {
+        // If we can't check user columns, use default (assume full_name exists)
+        console.warn('Could not check users table columns, using default:', userColError.message);
+      }
+    } catch (schemaError) {
+      // If we can't check schema, use defaults and try the query anyway
+      console.warn('Could not check table schema, using defaults:', schemaError.message);
+      // Assume standard column names
+      columnNames = ['refill_id', 'patient_id', 'medication_id', 'facility_id', 'quantity', 'pickup_date', 'status', 'updated_at'];
+    }
+
     let query = `
       SELECT 
-        rr.refill_id,
+        rr.${primaryKeyColumn} as refill_id,
         rr.patient_id,
-        rr.prescription_id,
-        rr.regimen_id,
+        ${columnNames.includes('prescription_id') ? 'rr.prescription_id,' : 'NULL as prescription_id,'}
+        ${columnNames.includes('regimen_id') ? 'rr.regimen_id,' : 'NULL as regimen_id,'}
         rr.medication_id,
         COALESCE(rr.medication_name, m.medication_name) as medication_name,
         rr.facility_id,
-        rr.quantity,
-        rr.unit,
-        rr.pickup_date,
-        rr.preferred_pickup_time,
-        rr.patient_notes as notes,
-        rr.remaining_pill_count,
-        rr.pill_status,
-        rr.kulang_explanation,
-        rr.is_eligible_for_refill,
-        rr.pills_per_day,
+        ${columnNames.includes('quantity') ? 'rr.quantity,' : (columnNames.includes('quantity_requested') ? 'rr.quantity_requested as quantity,' : 'NULL as quantity,')}
+        ${columnNames.includes('unit') ? 'rr.unit,' : "'tablets' as unit,"}
+        ${columnNames.includes('pickup_date') ? 'rr.pickup_date,' : (columnNames.includes('preferred_pickup_date') ? 'rr.preferred_pickup_date as pickup_date,' : 'NULL as pickup_date,')}
+        ${columnNames.includes('preferred_pickup_time') ? 'rr.preferred_pickup_time,' : 'NULL as preferred_pickup_time,'}
+        ${columnNames.includes('patient_notes') ? 'rr.patient_notes as notes,' : 'NULL as notes,'}
+        ${columnNames.includes('remaining_pill_count') ? 'rr.remaining_pill_count,' : 'NULL as remaining_pill_count,'}
+        ${columnNames.includes('pill_status') ? 'rr.pill_status,' : 'NULL as pill_status,'}
+        ${columnNames.includes('kulang_explanation') ? 'rr.kulang_explanation,' : 'NULL as kulang_explanation,'}
+        ${columnNames.includes('is_eligible_for_refill') ? 'rr.is_eligible_for_refill,' : '0 as is_eligible_for_refill,'}
+        ${columnNames.includes('pills_per_day') ? 'rr.pills_per_day,' : '1 as pills_per_day,'}
         rr.status,
-        COALESCE(rr.submitted_at, rr.updated_at) as submitted_at,
-        rr.processed_at,
-        rr.processed_at as approved_at,
-        rr.processed_by,
-        rr.review_notes,
-        rr.decline_reason,
-        rr.approved_quantity,
-        rr.ready_for_pickup_date,
-        rr.dispensed_by,
-        rr.dispensed_at,
+        COALESCE(${hasSubmittedAt ? 'rr.submitted_at' : (hasCreatedAt ? 'rr.created_at' : 'rr.updated_at')}, rr.updated_at) as submitted_at,
+        ${columnNames.includes('processed_at') ? 'rr.processed_at,' : 'NULL as processed_at,'}
+        ${columnNames.includes('processed_at') ? 'rr.processed_at as approved_at,' : 'NULL as approved_at,'}
+        ${columnNames.includes('processed_by') ? 'rr.processed_by,' : 'NULL as processed_by,'}
+        ${columnNames.includes('review_notes') ? 'rr.review_notes,' : 'NULL as review_notes,'}
+        ${columnNames.includes('decline_reason') ? 'rr.decline_reason,' : 'NULL as decline_reason,'}
+        ${columnNames.includes('approved_quantity') ? 'rr.approved_quantity,' : 'NULL as approved_quantity,'}
+        ${columnNames.includes('ready_for_pickup_date') ? 'rr.ready_for_pickup_date,' : 'NULL as ready_for_pickup_date,'}
+        ${columnNames.includes('dispensed_by') ? 'rr.dispensed_by,' : 'NULL as dispensed_by,'}
+        ${columnNames.includes('dispensed_at') ? 'rr.dispensed_at,' : 'NULL as dispensed_at,'}
         rr.updated_at,
-        rr.created_by,
+        ${columnNames.includes('created_by') ? 'rr.created_by,' : 'NULL as created_by,'}
         p.first_name, 
         p.last_name,
         m.generic_name,
         m.form,
         m.strength,
         f.facility_name,
-        u_dispensed.full_name as dispensed_by_name,
-        u_created.full_name as created_by_name
+        ${userNameSelect}
       FROM refill_requests rr
       LEFT JOIN patients p ON rr.patient_id = p.patient_id
       LEFT JOIN medications m ON rr.medication_id = m.medication_id
@@ -85,7 +157,7 @@ router.get('/', async (req, res) => {
       params.push(patient_id);
     }
 
-    query += ' ORDER BY COALESCE(rr.submitted_at, rr.updated_at) DESC';
+    query += ` ORDER BY COALESCE(${hasSubmittedAt ? 'rr.submitted_at' : (hasCreatedAt ? 'rr.created_at' : 'rr.updated_at')}, rr.updated_at) DESC`;
 
     // Log query in development for debugging
     if (process.env.NODE_ENV === 'development') {
@@ -167,10 +239,23 @@ router.get('/', async (req, res) => {
   } catch (error) {
     console.error('Error fetching refill requests:', error);
     console.error('Error stack:', error.stack);
+    console.error('Error details:', {
+      message: error.message,
+      sqlMessage: error.sqlMessage,
+      code: error.code,
+      errno: error.errno,
+      sqlState: error.sqlState,
+    });
     res.status(500).json({
       success: false,
       message: 'Failed to fetch refill requests',
-      error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error',
+      error: process.env.NODE_ENV === 'development' ? (error.sqlMessage || error.message) : 'Internal server error',
+      details: process.env.NODE_ENV === 'development' ? {
+        sqlMessage: error.sqlMessage,
+        code: error.code,
+        errno: error.errno,
+        sqlState: error.sqlState,
+      } : undefined,
     });
   }
 });
@@ -179,6 +264,19 @@ router.get('/', async (req, res) => {
 router.get('/:id', async (req, res) => {
   try {
     const { id } = req.params;
+
+    // Check which columns exist and determine primary key
+    const [columns] = await db.query(`
+      SELECT COLUMN_NAME 
+      FROM information_schema.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+      AND TABLE_NAME = 'refill_requests'
+    `);
+    const columnNames = columns.map(col => col.COLUMN_NAME);
+    
+    // Determine primary key column name
+    const primaryKeyCol = columnNames.includes('refill_id') ? 'refill_id' : 
+                         columnNames.includes('request_id') ? 'request_id' : 'refill_id';
 
     const [results] = await db.query(
       `
@@ -206,7 +304,7 @@ router.get('/:id', async (req, res) => {
       LEFT JOIN users u_dispensed ON rr.dispensed_by = u_dispensed.user_id
       LEFT JOIN users u_created ON rr.created_by = u_created.user_id
       LEFT JOIN users u_processed ON rr.processed_by = u_processed.user_id
-      WHERE rr.refill_id = ?
+      WHERE rr.${primaryKeyCol} = ?
       `,
       [id]
     );
@@ -631,42 +729,142 @@ router.post('/', async (req, res) => {
     `);
     
     const columnNames = columns.map(col => col.COLUMN_NAME);
+    
+    // Determine actual column names (handle both old and new schemas)
+    const primaryKeyCol = columnNames.includes('refill_id') ? 'refill_id' : 
+                         columnNames.includes('request_id') ? 'request_id' : 'refill_id';
+    const quantityCol = columnNames.includes('quantity') ? 'quantity' : 
+                       columnNames.includes('quantity_requested') ? 'quantity_requested' : 'quantity';
+    const pickupDateCol = columnNames.includes('pickup_date') ? 'pickup_date' : 
+                         columnNames.includes('preferred_pickup_date') ? 'preferred_pickup_date' : 'pickup_date';
     const hasNewColumns = columnNames.includes('prescription_id');
+    const hasCreatedBy = columnNames.includes('created_by');
+    const hasMedicationName = columnNames.includes('medication_name');
+    
+    // Build INSERT statement dynamically based on available columns
+    const insertColumns = [];
+    const insertValues = [];
+    const placeholders = [];
+    
+    // Primary key
+    insertColumns.push(primaryKeyCol);
+    insertValues.push(refill_id);
+    placeholders.push('?');
+    
+    // Required fields
+    insertColumns.push('patient_id');
+    insertValues.push(patient_id);
+    placeholders.push('?');
     
     if (hasNewColumns) {
-      // Use new schema with all fields - matching database column names
-      await connection.query(
-        `INSERT INTO refill_requests (
-          refill_id, patient_id, prescription_id, regimen_id, medication_id, medication_name,
-          facility_id, quantity, unit, pickup_date, preferred_pickup_time,
-          patient_notes, remaining_pill_count, pill_status, kulang_explanation,
-          is_eligible_for_refill, pills_per_day, status, created_by, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP)`,
-        [
-          refill_id, patient_id, prescription_id || null, regimen_id || null, medication_id,
-          medication[0].medication_name, facility_id, parseInt(quantity), medicationUnit,
-          preferred_pickup_date, preferred_pickup_time || null, patient_notes || null,
-          remainingPillCountInt, pill_status, (req.body.kulang_explanation && req.body.kulang_explanation.trim() !== '') ? req.body.kulang_explanation : null,
-          is_eligible_for_refill, pillsPerDayInt, user_id
-        ]
-      );
-    } else {
-      // Use old schema (backward compatible) - matching database column names
-      await connection.query(
-        `INSERT INTO refill_requests (
-          refill_id, patient_id, medication_id, facility_id, 
-          quantity, pickup_date, preferred_pickup_time,
-          patient_notes, remaining_pill_count, pill_status, kulang_explanation,
-          is_eligible_for_refill, pills_per_day, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-        [
-          refill_id, patient_id, medication_id, facility_id, parseInt(quantity),
-          preferred_pickup_date, preferred_pickup_time || null, patient_notes || null,
-          remainingPillCountInt, pill_status, (req.body.kulang_explanation && req.body.kulang_explanation.trim() !== '') ? req.body.kulang_explanation : null,
-          is_eligible_for_refill, pillsPerDayInt
-        ]
-      );
+      insertColumns.push('prescription_id');
+      insertValues.push(prescription_id || null);
+      placeholders.push('?');
+      
+      if (columnNames.includes('regimen_id')) {
+        insertColumns.push('regimen_id');
+        insertValues.push(regimen_id || null);
+        placeholders.push('?');
+      }
     }
+    
+    insertColumns.push('medication_id');
+    insertValues.push(medication_id);
+    placeholders.push('?');
+    
+    if (hasMedicationName) {
+      insertColumns.push('medication_name');
+      insertValues.push(medication[0].medication_name);
+      placeholders.push('?');
+    }
+    
+    insertColumns.push('facility_id');
+    insertValues.push(facility_id);
+    placeholders.push('?');
+    
+    insertColumns.push(quantityCol);
+    insertValues.push(parseInt(quantity));
+    placeholders.push('?');
+    
+    if (columnNames.includes('unit')) {
+      insertColumns.push('unit');
+      insertValues.push(medicationUnit);
+      placeholders.push('?');
+    }
+    
+    insertColumns.push(pickupDateCol);
+    insertValues.push(preferred_pickup_date);
+    placeholders.push('?');
+    
+    if (columnNames.includes('preferred_pickup_time')) {
+      insertColumns.push('preferred_pickup_time');
+      insertValues.push(preferred_pickup_time || null);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('patient_notes')) {
+      insertColumns.push('patient_notes');
+      insertValues.push(patient_notes || null);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('remaining_pill_count')) {
+      insertColumns.push('remaining_pill_count');
+      insertValues.push(remainingPillCountInt);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('pill_status')) {
+      insertColumns.push('pill_status');
+      insertValues.push(pill_status);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('kulang_explanation')) {
+      insertColumns.push('kulang_explanation');
+      insertValues.push((req.body.kulang_explanation && req.body.kulang_explanation.trim() !== '') ? req.body.kulang_explanation : null);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('is_eligible_for_refill')) {
+      insertColumns.push('is_eligible_for_refill');
+      insertValues.push(is_eligible_for_refill);
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('pills_per_day')) {
+      insertColumns.push('pills_per_day');
+      insertValues.push(pillsPerDayInt);
+      placeholders.push('?');
+    }
+    
+    insertColumns.push('status');
+    insertValues.push('pending');
+    placeholders.push('?');
+    
+    if (hasCreatedBy) {
+      insertColumns.push('created_by');
+      insertValues.push(user_id || patient_id); // Ensure never null
+      placeholders.push('?');
+    }
+    
+    if (columnNames.includes('updated_at')) {
+      insertColumns.push('updated_at');
+      insertValues.push(new Date());
+      placeholders.push('?');
+    }
+    
+    // Execute INSERT
+    const insertQuery = `INSERT INTO refill_requests (${insertColumns.join(', ')}) VALUES (${placeholders.join(', ')})`;
+    
+    // Log the query for debugging (only in development)
+    if (process.env.NODE_ENV === 'development') {
+      console.log('Insert query:', insertQuery);
+      console.log('Insert values:', insertValues);
+      console.log('Column names in table:', columnNames);
+    }
+    
+    await connection.query(insertQuery, insertValues);
 
     // Get user info for audit logging before commit
     let userInfo = null;
@@ -706,6 +904,10 @@ router.post('/', async (req, res) => {
     }
 
     // Fetch the created refill request with details
+    // Use the same primary key column name we used for INSERT
+    const createdBySelect = hasCreatedBy ? 'u_created.full_name as created_by_name' : 'NULL as created_by_name';
+    const createdByJoin = hasCreatedBy ? 'LEFT JOIN users u_created ON rr.created_by = u_created.user_id' : '';
+    
     const [result] = await connection.query(
       `
       SELECT 
@@ -716,18 +918,41 @@ router.post('/', async (req, res) => {
         m.form,
         m.strength,
         f.facility_name,
-        u_created.full_name as created_by_name
+        ${createdBySelect}
       FROM refill_requests rr
       JOIN patients p ON rr.patient_id = p.patient_id
       JOIN medications m ON rr.medication_id = m.medication_id
       JOIN facilities f ON rr.facility_id = f.facility_id
-      LEFT JOIN users u_created ON rr.created_by = u_created.user_id
-      WHERE rr.refill_id = ?
+      ${createdByJoin}
+      WHERE rr.${primaryKeyCol} = ?
       `,
       [refill_id]
     );
 
     connection.release();
+
+    // Emit socket event to patient for real-time update
+    if (io && patient_id) {
+      const socketData = {
+        refill_id: refill_id,
+        patient_id: patient_id,
+        medication_id: medication_id,
+        medication_name: medication[0].medication_name,
+        status: 'pending',
+        quantity: parseInt(quantity),
+        remaining_pill_count: remainingPillCountInt,
+        pill_status: pill_status,
+        message: 'Refill request created successfully',
+      };
+
+      // Emit to patient room
+      io.to(`patient_${patient_id}`).emit('refillRequestCreated', socketData);
+      
+      // Also emit to user room if patient has a user account
+      if (user_id && user_id !== patient_id) {
+        io.to(`user_${user_id}`).emit('refillRequestCreated', socketData);
+      }
+    }
 
     res.status(201).json({
       success: true,
@@ -778,9 +1003,23 @@ router.put('/:id/approve', async (req, res) => {
       });
     }
 
+    // Check which columns exist and determine primary key
+    const [columns] = await connection.query(`
+      SELECT COLUMN_NAME 
+      FROM information_schema.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+      AND TABLE_NAME = 'refill_requests'
+    `);
+    const columnNames = columns.map(col => col.COLUMN_NAME);
+    
+    // Determine primary key column name
+    const primaryKeyCol = columnNames.includes('refill_id') ? 'refill_id' : 
+                         columnNames.includes('request_id') ? 'request_id' : 'refill_id';
+    const hasNewColumns = columnNames.includes('review_notes');
+
     // Check if refill request exists and is in pending status
     const [check] = await connection.query(
-      'SELECT * FROM refill_requests WHERE refill_id = ? AND status = "pending"',
+      `SELECT * FROM refill_requests WHERE ${primaryKeyCol} = ? AND status = "pending"`,
       [id]
     );
     
@@ -793,16 +1032,6 @@ router.put('/:id/approve', async (req, res) => {
 
     const request = check[0];
 
-    // Check which columns exist
-    const [columns] = await connection.query(`
-      SELECT COLUMN_NAME 
-      FROM information_schema.COLUMNS 
-      WHERE TABLE_SCHEMA = DATABASE() 
-      AND TABLE_NAME = 'refill_requests'
-    `);
-    const columnNames = columns.map(col => col.COLUMN_NAME);
-    const hasNewColumns = columnNames.includes('review_notes');
-
     // Update refill request status
     if (hasNewColumns) {
       await connection.query(
@@ -814,7 +1043,7 @@ router.put('/:id/approve', async (req, res) => {
              approved_quantity = ?,
              ready_for_pickup_date = ?,
              updated_at = CURRENT_TIMESTAMP
-         WHERE refill_id = ?`,
+         WHERE ${primaryKeyCol} = ?`,
         [
           user_id, 
           review_notes || null, 
@@ -830,7 +1059,7 @@ router.put('/:id/approve', async (req, res) => {
          SET status = 'approved', 
              processed_at = CURRENT_TIMESTAMP, 
              processed_by = ?
-         WHERE refill_id = ?`,
+         WHERE ${primaryKeyCol} = ?`,
         [user_id, id]
       );
     }
@@ -851,6 +1080,24 @@ router.put('/:id/approve', async (req, res) => {
     }
 
     await connection.commit();
+
+    // Emit socket event to patient for real-time update
+    if (io && request.patient_id) {
+      const socketData = {
+        refill_id: id,
+        patient_id: request.patient_id,
+        medication_id: request.medication_id,
+        medication_name: request.medication_name,
+        status: 'approved',
+        approved_quantity: approved_quantity || request.quantity,
+        ready_for_pickup_date: ready_for_pickup_date || request.pickup_date,
+        review_notes: review_notes || null,
+        message: 'Your refill request has been approved',
+      };
+
+      // Emit to patient room
+      io.to(`patient_${request.patient_id}`).emit('refillRequestUpdated', socketData);
+    }
 
     res.json({
       success: true,
@@ -894,9 +1141,23 @@ router.put('/:id/decline', async (req, res) => {
       });
     }
 
+    // Check which columns exist and determine primary key
+    const [columns] = await connection.query(`
+      SELECT COLUMN_NAME 
+      FROM information_schema.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+      AND TABLE_NAME = 'refill_requests'
+    `);
+    const columnNames = columns.map(col => col.COLUMN_NAME);
+    
+    // Determine primary key column name
+    const primaryKeyCol = columnNames.includes('refill_id') ? 'refill_id' : 
+                         columnNames.includes('request_id') ? 'request_id' : 'refill_id';
+    const hasNewColumns = columnNames.includes('decline_reason');
+
     // Check if refill request exists and is in pending status
     const [check] = await connection.query(
-      'SELECT * FROM refill_requests WHERE refill_id = ? AND status = "pending"',
+      `SELECT * FROM refill_requests WHERE ${primaryKeyCol} = ? AND status = "pending"`,
       [id]
     );
     
@@ -906,16 +1167,6 @@ router.put('/:id/decline', async (req, res) => {
         message: 'Refill request not found or already processed',
       });
     }
-
-    // Check which columns exist
-    const [columns] = await connection.query(`
-      SELECT COLUMN_NAME 
-      FROM information_schema.COLUMNS 
-      WHERE TABLE_SCHEMA = DATABASE() 
-      AND TABLE_NAME = 'refill_requests'
-    `);
-    const columnNames = columns.map(col => col.COLUMN_NAME);
-    const hasNewColumns = columnNames.includes('decline_reason');
 
     // Update refill request status
     if (hasNewColumns) {
@@ -927,7 +1178,7 @@ router.put('/:id/decline', async (req, res) => {
              decline_reason = ?,
              review_notes = ?,
              updated_at = CURRENT_TIMESTAMP
-         WHERE refill_id = ?`,
+         WHERE ${primaryKeyCol} = ?`,
         [user_id, decline_reason, review_notes || null, id]
       );
     } else {
@@ -937,7 +1188,7 @@ router.put('/:id/decline', async (req, res) => {
          SET status = 'declined', 
              processed_at = CURRENT_TIMESTAMP, 
              processed_by = ?
-         WHERE refill_id = ?`,
+         WHERE ${primaryKeyCol} = ?`,
         [user_id, id]
       );
     }
@@ -956,6 +1207,24 @@ router.put('/:id/decline', async (req, res) => {
     }
 
     await connection.commit();
+
+    // Emit socket event to patient for real-time update
+    if (io && check[0].patient_id) {
+      const request = check[0];
+      const socketData = {
+        refill_id: id,
+        patient_id: request.patient_id,
+        medication_id: request.medication_id,
+        medication_name: request.medication_name,
+        status: 'declined',
+        decline_reason: decline_reason,
+        review_notes: review_notes || null,
+        message: 'Your refill request has been declined',
+      };
+
+      // Emit to patient room
+      io.to(`patient_${request.patient_id}`).emit('refillRequestUpdated', socketData);
+    }
 
     res.json({
       success: true,
@@ -1000,9 +1269,23 @@ router.put('/:id/status', async (req, res) => {
       });
     }
 
+    // Check which columns exist and determine primary key
+    const [columns] = await connection.query(`
+      SELECT COLUMN_NAME 
+      FROM information_schema.COLUMNS 
+      WHERE TABLE_SCHEMA = DATABASE() 
+      AND TABLE_NAME = 'refill_requests'
+    `);
+    const columnNames = columns.map(col => col.COLUMN_NAME);
+    
+    // Determine primary key column name
+    const primaryKeyCol = columnNames.includes('refill_id') ? 'refill_id' : 
+                         columnNames.includes('request_id') ? 'request_id' : 'refill_id';
+    const hasNewColumns = columnNames.includes('ready_for_pickup_date');
+
     // Check if refill request exists
     const [check] = await connection.query(
-      'SELECT * FROM refill_requests WHERE refill_id = ?',
+      `SELECT * FROM refill_requests WHERE ${primaryKeyCol} = ?`,
       [id]
     );
     
@@ -1015,16 +1298,6 @@ router.put('/:id/status', async (req, res) => {
 
     const request = check[0];
 
-    // Check which columns exist
-    const [columns] = await connection.query(`
-      SELECT COLUMN_NAME 
-      FROM information_schema.COLUMNS 
-      WHERE TABLE_SCHEMA = DATABASE() 
-      AND TABLE_NAME = 'refill_requests'
-    `);
-    const columnNames = columns.map(col => col.COLUMN_NAME);
-    const hasNewColumns = columnNames.includes('ready_for_pickup_date');
-
     // Update refill request status
     if (status === 'ready') {
       // Mark as ready for pickup
@@ -1036,7 +1309,7 @@ router.put('/:id/status', async (req, res) => {
                processed_at = CURRENT_TIMESTAMP, 
                processed_by = ?,
                updated_at = CURRENT_TIMESTAMP
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, ready_for_pickup_date || request.pickup_date, user_id, id]
         );
       } else {
@@ -1045,7 +1318,7 @@ router.put('/:id/status', async (req, res) => {
            SET status = ?, 
                processed_at = CURRENT_TIMESTAMP, 
                processed_by = ?
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, user_id, id]
         );
       }
@@ -1058,7 +1331,7 @@ router.put('/:id/status', async (req, res) => {
                dispensed_by = ?,
                dispensed_at = CURRENT_TIMESTAMP,
                updated_at = CURRENT_TIMESTAMP
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, user_id, id]
         );
       } else {
@@ -1067,7 +1340,7 @@ router.put('/:id/status', async (req, res) => {
            SET status = ?, 
                processed_at = CURRENT_TIMESTAMP, 
                processed_by = ?
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, user_id, id]
         );
       }
@@ -1162,7 +1435,7 @@ router.put('/:id/status', async (req, res) => {
                processed_at = CURRENT_TIMESTAMP, 
                processed_by = ?,
                updated_at = CURRENT_TIMESTAMP
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, user_id, id]
         );
       } else {
@@ -1171,13 +1444,36 @@ router.put('/:id/status', async (req, res) => {
            SET status = ?, 
                processed_at = CURRENT_TIMESTAMP, 
                processed_by = ?
-           WHERE refill_id = ?`,
+           WHERE ${primaryKeyCol} = ?`,
           [status, user_id, id]
         );
       }
     }
 
     await connection.commit();
+
+    // Emit socket event to patient for real-time update
+    if (io && request.patient_id) {
+      const socketData = {
+        refill_id: id,
+        patient_id: request.patient_id,
+        medication_id: request.medication_id,
+        medication_name: request.medication_name,
+        status: status,
+        message: `Your refill request status has been updated to ${status}`,
+      };
+
+      // Add status-specific fields
+      if (status === 'ready') {
+        socketData.ready_for_pickup_date = request.ready_for_pickup_date || request.pickup_date;
+      } else if (status === 'dispensed') {
+        socketData.dispensed_at = new Date().toISOString();
+        socketData.quantity_dispensed = quantityToDispense;
+      }
+
+      // Emit to patient room
+      io.to(`patient_${request.patient_id}`).emit('refillRequestUpdated', socketData);
+    }
 
     res.json({
       success: true,

@@ -7,6 +7,14 @@ import { calculateARPARiskScore } from '../services/arpaService.js';
 
 const router = express.Router();
 
+// Socket.IO instance (will be set by server.js)
+let io = null;
+
+// Function to set Socket.IO instance
+export const setSocketIO = (socketIO) => {
+  io = socketIO;
+};
+
 // Get all ART regimens with filters
 router.get('/', async (req, res) => {
   try {
@@ -17,7 +25,7 @@ router.get('/', async (req, res) => {
              pa.first_name, pa.last_name, pa.birth_date, pa.sex as gender,
              u.full_name as provider_full_name,
              f.facility_name
-      FROM patient_art_regimens ar
+      FROM art_regimens ar
       LEFT JOIN patients pa ON ar.patient_id = pa.patient_id
       LEFT JOIN users u ON ar.provider_id = u.user_id
       LEFT JOIN facilities f ON ar.facility_id = f.facility_id
@@ -94,7 +102,7 @@ router.get('/:id', async (req, res) => {
              pa.first_name, pa.last_name, pa.birth_date, pa.sex as gender,
              u.full_name as provider_full_name,
              f.facility_name
-      FROM patient_art_regimens ar
+      FROM art_regimens ar
       LEFT JOIN patients pa ON ar.patient_id = pa.patient_id
       LEFT JOIN users u ON ar.provider_id = u.user_id
       LEFT JOIN facilities f ON ar.facility_id = f.facility_id
@@ -163,7 +171,7 @@ router.get('/patient/:patientId', async (req, res) => {
       SELECT ar.*, 
              u.full_name as provider_full_name,
              f.facility_name
-      FROM patient_art_regimens ar
+      FROM art_regimens ar
       LEFT JOIN users u ON ar.provider_id = u.user_id
       LEFT JOIN facilities f ON ar.facility_id = f.facility_id
       WHERE ar.patient_id = ?
@@ -336,7 +344,7 @@ router.post('/', authenticateToken, async (req, res) => {
     const regimenId = uuidv4();
     await connection.query(
       `
-      INSERT INTO patient_art_regimens 
+      INSERT INTO art_regimens 
         (regimen_id, patient_id, provider_id, facility_id, start_date, status, notes, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, 'active', ?, NOW(), NOW())
     `,
@@ -410,7 +418,7 @@ router.post('/', authenticateToken, async (req, res) => {
              pa.first_name, pa.last_name,
              u.full_name as provider_full_name,
              f.facility_name
-      FROM patient_art_regimens ar
+      FROM art_regimens ar
       LEFT JOIN patients pa ON ar.patient_id = pa.patient_id
       LEFT JOIN users u ON ar.provider_id = u.user_id
       LEFT JOIN facilities f ON ar.facility_id = f.facility_id
@@ -472,7 +480,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     // Check if regimen exists
     const [regimenCheck] = await connection.query(
-      'SELECT * FROM patient_art_regimens WHERE regimen_id = ?',
+      'SELECT * FROM art_regimens WHERE regimen_id = ?',
       [id]
     );
     if (regimenCheck.length === 0) {
@@ -488,7 +496,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
     // Update regimen
     await connection.query(
       `
-      UPDATE patient_art_regimens 
+      UPDATE art_regimens 
       SET notes = ?, updated_at = NOW()
       WHERE regimen_id = ?
     `,
@@ -561,7 +569,7 @@ router.put('/:id/stop', authenticateToken, async (req, res) => {
 
     // Check if regimen exists
     const [regimenCheck] = await connection.query(
-      'SELECT * FROM patient_art_regimens WHERE regimen_id = ?',
+      'SELECT * FROM art_regimens WHERE regimen_id = ?',
       [id]
     );
     if (regimenCheck.length === 0) {
@@ -585,7 +593,7 @@ router.put('/:id/stop', authenticateToken, async (req, res) => {
     // Update regimen
     await connection.query(
       `
-      UPDATE patient_art_regimens 
+      UPDATE art_regimens 
       SET status = 'stopped', stop_date = ?, stop_reason = ?, updated_at = NOW()
       WHERE regimen_id = ?
     `,
@@ -678,7 +686,7 @@ router.put('/:id/change', authenticateToken, async (req, res) => {
 
     // Check if regimen exists
     const [regimenCheck] = await connection.query(
-      'SELECT * FROM patient_art_regimens WHERE regimen_id = ?',
+      'SELECT * FROM art_regimens WHERE regimen_id = ?',
       [id]
     );
     if (regimenCheck.length === 0) {
@@ -694,7 +702,7 @@ router.put('/:id/change', authenticateToken, async (req, res) => {
     // Update old regimen
     await connection.query(
       `
-      UPDATE patient_art_regimens 
+      UPDATE art_regimens 
       SET status = 'changed', stop_date = ?, change_reason = ?, updated_at = NOW()
       WHERE regimen_id = ?
     `,
@@ -707,7 +715,7 @@ router.put('/:id/change', authenticateToken, async (req, res) => {
       newRegimenId = uuidv4();
       await connection.query(
         `
-        INSERT INTO patient_art_regimens 
+        INSERT INTO art_regimens 
           (regimen_id, patient_id, provider_id, facility_id, start_date, status, change_reason, notes, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, 'active', ?, ?, NOW(), NOW())
       `,
@@ -833,7 +841,7 @@ router.post('/:id/dispense', authenticateToken, async (req, res) => {
 
     // Check if regimen exists and is active
     const [regimenCheck] = await connection.query(
-      'SELECT * FROM patient_art_regimens WHERE regimen_id = ?',
+      'SELECT * FROM art_regimens WHERE regimen_id = ?',
       [id]
     );
     if (regimenCheck.length === 0) {
@@ -866,6 +874,71 @@ router.post('/:id/dispense', authenticateToken, async (req, res) => {
     }
 
     const oldDrug = drugCheck[0];
+    const regimen = regimenCheck[0];
+
+    // Get medication_id and facility_id for inventory update
+    const medication_id = oldDrug.medication_id;
+    const facility_id = regimen.facility_id;
+
+    // Check inventory availability (D4)
+    const [inventoryCheck] = await connection.query(
+      `SELECT inventory_id, quantity_on_hand, reorder_level
+       FROM medication_inventory 
+       WHERE medication_id = ? AND facility_id = ?`,
+      [medication_id, facility_id]
+    );
+
+    if (inventoryCheck.length === 0) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        message: `No inventory found for ${oldDrug.drug_name} at this facility`,
+      });
+    }
+
+    const inventory = inventoryCheck[0];
+
+    // Verify quantity_on_hand >= quantity_dispensed
+    if (inventory.quantity_on_hand < quantity_dispensed) {
+      await connection.rollback();
+      return res.status(400).json({
+        success: false,
+        message: `Insufficient inventory for ${oldDrug.drug_name}. Available: ${inventory.quantity_on_hand}, Requested: ${quantity_dispensed}`,
+      });
+    }
+
+    // Store quantity before for transaction record
+    const quantityBefore = inventory.quantity_on_hand;
+
+    // Update inventory: quantity_on_hand = quantity_on_hand - quantity_dispensed (D4)
+    await connection.query(
+      'UPDATE medication_inventory SET quantity_on_hand = quantity_on_hand - ? WHERE inventory_id = ?',
+      [quantity_dispensed, inventory.inventory_id]
+    );
+
+    const quantityAfter = quantityBefore - quantity_dispensed;
+
+    // Create inventory transaction record (Module 4 alignment)
+    const transactionId = uuidv4();
+    await connection.query(
+      `INSERT INTO inventory_transactions (
+        transaction_id, inventory_id, transaction_type, quantity_change,
+        quantity_before, quantity_after, performed_by, facility_id,
+        transaction_reason, reference_id, reference_type, created_at
+      ) VALUES (?, ?, 'dispense', ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
+      [
+        transactionId,
+        inventory.inventory_id,
+        -quantity_dispensed,
+        quantityBefore,
+        quantityAfter,
+        authenticatedUserId,
+        facility_id,
+        `Dispensed for ART regimen ${id}`,
+        id,
+        'art_regimen'
+      ]
+    );
 
     // Update drug dispensing
     const newPillsDispensed = oldDrug.pills_dispensed + quantity_dispensed;
@@ -904,10 +977,78 @@ router.post('/:id/dispense', authenticateToken, async (req, res) => {
       ]
     );
 
-    // TODO: Update medication_inventory (D4) if needed
-    // This would require checking inventory and updating stock levels
+    // Create dispense_events record for MedicationReminders visibility
+    // Note: prescription_id is required, so we'll use the regimen_id as a placeholder
+    // The patient medications endpoint will need to be updated to handle ART regimens
+    const dispense_id = uuidv4();
+    try {
+      // Try to create dispense_events - if prescription_id constraint fails, we'll handle it
+      // For ART regimens, we'll use regimen_id as prescription_id (with a prefix to identify it)
+      await connection.query(
+        `
+        INSERT INTO dispense_events (
+          dispense_id, prescription_id, prescription_item_id, nurse_id,
+          facility_id, dispensed_date, quantity_dispensed, batch_number, notes
+        ) VALUES (?, ?, NULL, ?, ?, CURDATE(), ?, NULL, ?)
+      `,
+        [
+          dispense_id,
+          `art_regimen_${id}`, // Use regimen_id as prescription_id with prefix
+          authenticatedUserId,
+          facility_id,
+          quantity_dispensed,
+          `ART Regimen: ${oldDrug.drug_name}`,
+        ]
+      );
+    } catch (dispenseError) {
+      // If dispense_events insert fails (e.g., foreign key constraint), log but don't fail the transaction
+      console.warn('Warning: Could not create dispense_events record for ART regimen:', dispenseError.message);
+      // Continue with transaction - the medication will still appear via the updated patient medications endpoint
+    }
+
+    // Get patient's user_id before committing (for socket emission)
+    let patientUserId = null;
+    if (regimen.patient_id) {
+      const [patientUser] = await connection.query(
+        `SELECT u.user_id 
+         FROM patients p
+         LEFT JOIN users u ON p.created_by = u.user_id OR p.email = u.email
+         WHERE p.patient_id = ?
+         LIMIT 1`,
+        [regimen.patient_id]
+      );
+      if (patientUser.length > 0) {
+        patientUserId = patientUser[0].user_id;
+      }
+    }
 
     await connection.commit();
+
+    // Emit socket event to patient for real-time update of medications list
+    // This automatically updates the "My Medications" section in Refill Requests tab
+    if (io && regimen.patient_id) {
+      const socketData = {
+        patient_id: regimen.patient_id,
+        regimen_id: id,
+        medication_id: medication_id,
+        medication_name: oldDrug.drug_name,
+        quantity_dispensed: quantity_dispensed,
+        dispense_events: [{
+          dispense_id,
+          medication_name: oldDrug.drug_name,
+          quantity_dispensed,
+        }],
+        message: 'ART medication dispensed successfully',
+      };
+
+      // Emit to patient room
+      io.to(`patient_${regimen.patient_id}`).emit('medicationDispensed', socketData);
+      
+      // Also emit to user room if patient has a user account
+      if (patientUserId) {
+        io.to(`user_${patientUserId}`).emit('medicationDispensed', socketData);
+      }
+    }
 
     // Log audit entry
     await logAudit({
@@ -978,7 +1119,7 @@ router.post('/:id/missed-dose', authenticateToken, async (req, res) => {
 
     // Check if regimen exists
     const [regimenCheck] = await connection.query(
-      'SELECT * FROM patient_art_regimens WHERE regimen_id = ?',
+      'SELECT * FROM art_regimens WHERE regimen_id = ?',
       [id]
     );
     if (regimenCheck.length === 0) {

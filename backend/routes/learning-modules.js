@@ -179,7 +179,7 @@ const cleanContent = (html) => {
 };
 
 // Get all learning modules
-router.get('/', async (req, res) => {
+router.get('/', authenticateToken, async (req, res) => {
   try {
     console.log('[API] GET /api/learning-modules - Fetching all modules');
     const { category, is_published, search } = req.query;
@@ -233,7 +233,7 @@ router.get('/', async (req, res) => {
 });
 
 // Get a specific learning module
-router.get('/:id', async (req, res) => {
+router.get('/:id', authenticateToken, async (req, res) => {
   try {
     const moduleId = req.params.id;
     const isUserAdmin = (req.user && (req.user.role === 'admin' || req.user.role === 'super_admin'));
@@ -313,7 +313,7 @@ router.post('/',
     }
 
     try {
-      const { link_url, category, module_type = 'article', tags, is_published = false, title, description, content, read_time } = req.body;
+      const { link_url, category, module_type = 'article', tags, is_published = true, title, description, content, read_time } = req.body;
       const createdBy = req.user.user_id;
       
       let extractedContent = {};

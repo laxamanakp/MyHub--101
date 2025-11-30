@@ -29,13 +29,13 @@ class SocketService {
       _socket = IO.io(
         socketUrl,
         IO.OptionBuilder()
-            .setTransports(['websocket'])
+            .setTransports(<String>['websocket']) // Explicitly type as List<String>
             .enableAutoConnect()
             .enableReconnection()
             .setReconnectionDelay(1000)
             .setReconnectionDelayMax(5000)
             .setReconnectionAttempts(5)
-            .setExtraHeaders({
+            .setExtraHeaders(<String, String>{
               if (token != null) 'Authorization': 'Bearer $token',
             })
             .build(),
@@ -106,6 +106,33 @@ class SocketService {
   static void onMedicationReminder(Function(dynamic) callback) {
     if (_socket != null) {
       _socket!.on('medicationReminder', (data) {
+        callback(data);
+      });
+    }
+  }
+
+  // Listen for medication adherence updates
+  static void onMedicationAdherenceUpdated(Function(dynamic) callback) {
+    if (_socket != null) {
+      _socket!.on('medicationAdherenceUpdated', (data) {
+        callback(data);
+      });
+    }
+  }
+
+  // Listen for refill request created
+  static void onRefillRequestCreated(Function(dynamic) callback) {
+    if (_socket != null) {
+      _socket!.on('refillRequestCreated', (data) {
+        callback(data);
+      });
+    }
+  }
+
+  // Listen for refill request updated (approved/declined/ready/dispensed)
+  static void onRefillRequestUpdated(Function(dynamic) callback) {
+    if (_socket != null) {
+      _socket!.on('refillRequestUpdated', (data) {
         callback(data);
       });
     }

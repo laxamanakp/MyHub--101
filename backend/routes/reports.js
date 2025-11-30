@@ -931,9 +931,6 @@ router.get('/dashboard/overview', authenticateToken, async (req, res) => {
 
     const { facility_id } = req.query;
 
-    // Get today's date
-    const today = new Date().toISOString().split('T')[0];
-
     // 1. Get total patients
     let patientQuery = "SELECT COUNT(*) as total FROM patients WHERE status = 'active'";
     const patientParams = [];
@@ -943,14 +940,16 @@ router.get('/dashboard/overview', authenticateToken, async (req, res) => {
     }
     const [patientStats] = await db.query(patientQuery, patientParams);
 
-    // 2. Get today's appointments
+    // 2. Get today's appointments - use CURDATE() to avoid timezone issues
+    // Only count active appointments (exclude cancelled and completed)
     let todayAppointmentsQuery = `
       SELECT COUNT(*) as total 
       FROM appointments 
-      WHERE DATE(scheduled_start) = ? 
+      WHERE DATE(scheduled_start) = CURDATE()
       AND status IN ('scheduled', 'confirmed', 'in_progress')
+      AND status NOT IN ('cancelled', 'completed', 'no_show')
     `;
-    const todayAppointmentsParams = [today];
+    const todayAppointmentsParams = [];
     if (facility_id) {
       todayAppointmentsQuery += ' AND facility_id = ?';
       todayAppointmentsParams.push(facility_id);
@@ -985,6 +984,21 @@ router.get('/dashboard/overview', authenticateToken, async (req, res) => {
     }
     const [monthlyPrescriptionsStats] = await db.query(monthlyPrescriptionsQuery, monthlyPrescriptionsParams);
 
+    // 5. Get monthly appointments (current month)
+    let monthlyAppointmentsQuery = `
+      SELECT COUNT(*) as total 
+      FROM appointments 
+      WHERE MONTH(scheduled_start) = MONTH(CURRENT_DATE())
+      AND YEAR(scheduled_start) = YEAR(CURRENT_DATE())
+      AND status NOT IN ('cancelled', 'no_show')
+    `;
+    const monthlyAppointmentsParams = [];
+    if (facility_id) {
+      monthlyAppointmentsQuery += ' AND facility_id = ?';
+      monthlyAppointmentsParams.push(facility_id);
+    }
+    const [monthlyAppointmentsStats] = await db.query(monthlyAppointmentsQuery, monthlyAppointmentsParams);
+
     res.json({
       success: true,
       stats: {
@@ -992,6 +1006,7 @@ router.get('/dashboard/overview', authenticateToken, async (req, res) => {
         todayAppointments: todayAppointmentsStats[0]?.total || 0,
         lowStockAlerts: lowStockStats[0]?.total || 0,
         monthlyPrescriptions: monthlyPrescriptionsStats[0]?.total || 0,
+        monthlyAppointments: monthlyAppointmentsStats[0]?.total || 0,
       },
     });
   } catch (err) {

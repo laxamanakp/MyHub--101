@@ -28,7 +28,10 @@ import {
   TrendingUp as TrendingIcon,
   Image as ImageIcon,
   AttachFile as AttachFileIcon,
-  EmojiEmotions as EmojiIcon
+  EmojiEmotions as EmojiIcon,
+  Visibility as VisibilityIcon,
+  VisibilityOff as VisibilityOffIcon,
+  Publish as PublishIcon
 } from '@mui/icons-material';
 import {
   Accordion,
@@ -246,49 +249,67 @@ const Education = ({ socket }) => {
     }
   };
 
-  const checkAdminStatus = () => {
+  const checkAdminStatus = async () => {
     try {
-      // Check for user object in localStorage
-      const userStr = localStorage.getItem('user') || localStorage.getItem('userData');
+      console.log('[Education] Checking admin status...');
       
+      // First check localStorage
+      const userStr = localStorage.getItem('user') || localStorage.getItem('userData');
       if (userStr) {
-        const user = JSON.parse(userStr);
-        if (user && (user.role === 'admin' || user.role === 'super_admin')) {
-          setIsAdmin(true);
-          console.log('Admin status confirmed from user object');
-          return;
+        try {
+          const user = JSON.parse(userStr);
+          const role = user.role || user.user_role;
+          if (role === 'admin' || role === 'super_admin') {
+            setIsAdmin(true);
+            console.log('[Education] ✅ Admin status confirmed from localStorage');
+            return;
+          }
+        } catch (e) {
+          console.log('[Education] Could not parse user from localStorage');
         }
       }
       
-      // Check for separate role field
-      const userRole = localStorage.getItem('userRole');
-      if (userRole === 'admin' || userRole === 'super_admin') {
-        setIsAdmin(true);
-        console.log('Admin status confirmed from userRole');
-        return;
-      }
-      
-      // Check for token (might indicate logged in user)
+      // Check token payload
       const token = localStorage.getItem('token');
       if (token) {
-        // Try to decode token to check role (if it's a JWT)
         try {
           const tokenPayload = JSON.parse(atob(token.split('.')[1]));
           if (tokenPayload.role === 'admin' || tokenPayload.role === 'super_admin') {
             setIsAdmin(true);
-            console.log('Admin status confirmed from token');
+            console.log('[Education] ✅ Admin status confirmed from token');
             return;
           }
         } catch (e) {
-          // Token might not be JWT or is malformed
-          console.log('Could not decode token for role check');
+          console.log('[Education] Could not decode token');
         }
       }
       
-      console.log('Admin status: Not an admin');
+      // Fallback: Check with API
+      if (token) {
+        try {
+          const response = await fetch(`${API_BASE_URL}/auth/me`, {
+            headers: { Authorization: `Bearer ${token}` }
+          });
+          if (response.ok) {
+            const data = await response.json();
+            if (data.success && data.user) {
+              const role = data.user.role;
+              if (role === 'admin' || role === 'super_admin') {
+                setIsAdmin(true);
+                console.log('[Education] ✅ Admin status confirmed from API');
+                return;
+              }
+            }
+          }
+        } catch (e) {
+          console.log('[Education] Could not fetch user from API');
+        }
+      }
+      
+      console.log('[Education] ❌ Admin status: Not an admin');
       setIsAdmin(false);
     } catch (error) {
-      console.error('Error checking admin status:', error);
+      console.error('[Education] Error checking admin status:', error);
       setIsAdmin(false);
     }
   };
@@ -317,14 +338,22 @@ const Education = ({ socket }) => {
 
       if (response.ok) {
         const data = await response.json();
+        console.log('[Education] Modules response:', data);
         if (data.success) {
+          console.log(`[Education] Loaded ${data.modules?.length || 0} modules`);
           setModules(data.modules || []);
+        } else {
+          console.error('[Education] Failed to fetch modules:', data.message);
+          setToast({ message: data.message || 'Failed to fetch modules', type: 'error' });
         }
       } else {
-        console.error('Failed to fetch modules');
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
+        console.error('[Education] Failed to fetch modules:', response.status, errorData);
+        setToast({ message: errorData.message || 'Failed to fetch modules', type: 'error' });
       }
     } catch (error) {
-      console.error('Error fetching modules:', error);
+      console.error('[Education] Error fetching modules:', error);
+      setToast({ message: 'Network error while fetching modules', type: 'error' });
     }
   };
 
@@ -340,15 +369,27 @@ const Education = ({ socket }) => {
 
       if (response.ok) {
         const data = await response.json();
+        console.log('[Education] FAQs response:', data);
         if (data.success) {
-          const publishedFaqs = (data.faqs || []).filter(faq => faq.is_published);
+          // Backend already filters published FAQs for non-admin users
+          // For admin users, filter client-side if needed
+          const publishedFaqs = (data.faqs || []).filter(faq => 
+            faq.is_published === true || faq.is_published === 1 || faq.is_published === '1'
+          );
+          console.log(`[Education] Loaded ${publishedFaqs.length} published FAQs`);
           setFaqs(publishedFaqs);
+        } else {
+          console.error('[Education] Failed to fetch FAQs:', data.message);
+          setToast({ message: data.message || 'Failed to fetch FAQs', type: 'error' });
         }
       } else {
-        console.error('Failed to fetch FAQs');
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
+        console.error('[Education] Failed to fetch FAQs:', response.status, errorData);
+        setToast({ message: errorData.message || 'Failed to fetch FAQs', type: 'error' });
       }
     } catch (error) {
-      console.error('Error fetching FAQs:', error);
+      console.error('[Education] Error fetching FAQs:', error);
+      setToast({ message: 'Network error while fetching FAQs', type: 'error' });
     } finally {
       setFaqsLoading(false);
     }
@@ -362,20 +403,29 @@ const Education = ({ socket }) => {
           Authorization: `Bearer ${token}`
         }
       });
-      const data = await response.json();
       
-      if (data.success) {
-        setForumCategories(data.categories || []);
-        // Set default category if available
-        if (data.categories.length > 0 && !newThreadCategory) {
-          const generalCategory = data.categories.find(c => c.category_code === 'general');
-          if (generalCategory) {
-            setNewThreadCategory('general');
+      if (response.ok) {
+        const data = await response.json();
+        console.log('[Education] Forum categories response:', data);
+        if (data.success) {
+          console.log(`[Education] Loaded ${data.categories?.length || 0} forum categories`);
+          setForumCategories(data.categories || []);
+          // Set default category if available
+          if (data.categories.length > 0 && !newThreadCategory) {
+            const generalCategory = data.categories.find(c => c.category_code === 'general');
+            if (generalCategory) {
+              setNewThreadCategory('general');
+            }
           }
+        } else {
+          console.error('[Education] Failed to load forum categories:', data.message);
         }
+      } else {
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
+        console.error('[Education] Failed to load forum categories:', response.status, errorData);
       }
     } catch (error) {
-      console.error('Error loading forum categories:', error);
+      console.error('[Education] Error loading forum categories:', error);
     }
   };
 
@@ -388,15 +438,25 @@ const Education = ({ socket }) => {
           Authorization: `Bearer ${token}`
         }
       });
-      const data = await response.json();
       
-      if (data.success) {
-        setForumThreads(data.threads || []);
+      if (response.ok) {
+        const data = await response.json();
+        console.log('[Education] Forum threads response:', data);
+        if (data.success) {
+          console.log(`[Education] Loaded ${data.threads?.length || 0} forum threads`);
+          setForumThreads(data.threads || []);
+        } else {
+          console.error('[Education] Failed to load forum threads:', data.message);
+          setToast({ message: data.message || 'Failed to load forum threads', type: 'error' });
+        }
       } else {
-        console.error('Failed to load forum threads');
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
+        console.error('[Education] Failed to load forum threads:', response.status, errorData);
+        setToast({ message: errorData.message || 'Failed to load forum threads', type: 'error' });
       }
     } catch (error) {
-      console.error('Error loading forum threads:', error);
+      console.error('[Education] Error loading forum threads:', error);
+      setToast({ message: 'Network error while loading forum threads', type: 'error' });
     } finally {
       setForumLoading(false);
     }
@@ -502,7 +562,194 @@ const Education = ({ socket }) => {
     }
   };
 
+  // Admin moderation functions
+  const handleApprovePost = async (postId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/forum/posts/${postId}/approve`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      });
+      const data = await response.json();
+      
+      if (data.success) {
+        setToast({ message: 'Post approved successfully - now visible on forum', type: 'success' });
+        loadForumThreads();
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
+      } else {
+        setToast({ message: data.message || 'Failed to approve post', type: 'error' });
+      }
+    } catch (error) {
+      console.error('Error approving post:', error);
+      setToast({ message: 'Failed to approve post', type: 'error' });
+    }
+  };
+
+  const handleDeclinePost = async (postId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/forum/posts/${postId}/reject`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ reason: 'Declined by admin' })
+      });
+      const data = await response.json();
+      
+      if (data.success) {
+        setToast({ message: 'Post declined - will not appear on forum', type: 'success' });
+        loadForumThreads();
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
+      } else {
+        setToast({ message: data.message || 'Failed to decline post', type: 'error' });
+      }
+    } catch (error) {
+      console.error('Error declining post:', error);
+      setToast({ message: 'Failed to decline post', type: 'error' });
+    }
+  };
+
+  const handleApproveReply = async (replyId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/forum/replies/${replyId}/approve`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`
+        }
+      });
+      const data = await response.json();
+      
+      if (data.success) {
+        setToast({ message: 'Reply approved successfully', type: 'success' });
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
+      } else {
+        setToast({ message: data.message || 'Failed to approve reply', type: 'error' });
+      }
+    } catch (error) {
+      console.error('Error approving reply:', error);
+      setToast({ message: 'Failed to approve reply', type: 'error' });
+    }
+  };
+
+  const handleDeclineReply = async (replyId) => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/forum/replies/${replyId}/reject`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({ reason: 'Declined by admin' })
+      });
+      const data = await response.json();
+      
+      if (data.success) {
+        setToast({ message: 'Reply declined', type: 'success' });
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
+      } else {
+        setToast({ message: data.message || 'Failed to decline reply', type: 'error' });
+      }
+    } catch (error) {
+      console.error('Error declining reply:', error);
+      setToast({ message: 'Failed to decline reply', type: 'error' });
+    }
+  };
+
   const handleReaction = async (postId, reactionType) => {
+    // Optimistic update - update UI immediately
+    const updateReactionInState = (post, isMainThread = false) => {
+      if (isMainThread && selectedThread && (selectedThread.post_id === postId || selectedThread.topic_id === postId)) {
+        // Update main thread
+        const currentReactions = selectedThread.reactions || {};
+        const currentUserReactions = selectedThread.user_reactions || [];
+        const hasReaction = currentUserReactions.includes(reactionType);
+        
+        setSelectedThread(prev => {
+          const newReactions = { ...prev.reactions };
+          const newUserReactions = [...(prev.user_reactions || [])];
+          
+          if (hasReaction) {
+            // Remove reaction
+            newReactions[reactionType] = Math.max(0, (newReactions[reactionType] || 0) - 1);
+            const index = newUserReactions.indexOf(reactionType);
+            if (index > -1) newUserReactions.splice(index, 1);
+          } else {
+            // Add reaction
+            newReactions[reactionType] = (newReactions[reactionType] || 0) + 1;
+            // Remove other reaction type if exists
+            const otherType = reactionType === 'like' ? 'love' : 'like';
+            const otherIndex = newUserReactions.indexOf(otherType);
+            if (otherIndex > -1) {
+              newUserReactions.splice(otherIndex, 1);
+              newReactions[otherType] = Math.max(0, (newReactions[otherType] || 0) - 1);
+            }
+            newUserReactions.push(reactionType);
+          }
+          
+          return {
+            ...prev,
+            reactions: newReactions,
+            user_reactions: newUserReactions
+          };
+        });
+      } else {
+        // Update reply/post
+        setForumPosts(prev => prev.map(post => {
+          if (post.post_id === postId || post.reply_id === postId) {
+            const currentReactions = post.reactions || {};
+            const currentUserReactions = post.user_reactions || [];
+            const hasReaction = currentUserReactions.includes(reactionType);
+            
+            const newReactions = { ...currentReactions };
+            const newUserReactions = [...currentUserReactions];
+            
+            if (hasReaction) {
+              // Remove reaction
+              newReactions[reactionType] = Math.max(0, (newReactions[reactionType] || 0) - 1);
+              const index = newUserReactions.indexOf(reactionType);
+              if (index > -1) newUserReactions.splice(index, 1);
+            } else {
+              // Add reaction
+              newReactions[reactionType] = (newReactions[reactionType] || 0) + 1;
+              // Remove other reaction type if exists
+              const otherType = reactionType === 'like' ? 'love' : 'like';
+              const otherIndex = newUserReactions.indexOf(otherType);
+              if (otherIndex > -1) {
+                newUserReactions.splice(otherIndex, 1);
+                newReactions[otherType] = Math.max(0, (newReactions[otherType] || 0) - 1);
+              }
+              newUserReactions.push(reactionType);
+            }
+            
+            return {
+              ...post,
+              reactions: newReactions,
+              user_reactions: newUserReactions
+            };
+          }
+          return post;
+        }));
+      }
+    };
+    
+    // Update UI immediately
+    updateReactionInState(null, selectedThread && (selectedThread.post_id === postId || selectedThread.topic_id === postId));
+    
+    // Then sync with server
     try {
       const token = localStorage.getItem('token');
       const response = await fetch(`${API_BASE_URL}/forum/posts/${postId}/reactions`, {
@@ -517,12 +764,23 @@ const Education = ({ socket }) => {
       const data = await response.json();
       
       if (data.success) {
-        loadThreadDetails(selectedThread.topic_id);
+        // Refresh to get accurate counts from server
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
       } else {
+        // Revert optimistic update on error
+        if (selectedThread) {
+          loadThreadDetails(selectedThread.topic_id);
+        }
         setToast({ message: data.message || 'Failed to update reaction', type: 'error' });
       }
     } catch (error) {
       console.error('Error reacting:', error);
+      // Revert optimistic update on error
+      if (selectedThread) {
+        loadThreadDetails(selectedThread.topic_id);
+      }
       setToast({ message: 'Failed to update reaction', type: 'error' });
     }
   };
@@ -686,6 +944,47 @@ const Education = ({ socket }) => {
     } catch (error) {
       console.error('Error deleting module:', error);
       setToast({ message: 'An error occurred while deleting module', type: 'error' });
+    }
+  };
+
+  const handleTogglePublishStatus = async (module) => {
+    if (!module) return;
+
+    const newStatus = !(module.is_published === 1 || module.is_published === true);
+    const statusText = newStatus ? 'published' : 'unpublished';
+
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/learning-modules/${module.id}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          is_published: newStatus
+        }),
+      });
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success) {
+          setToast({ 
+            message: `Module ${statusText} successfully. ${newStatus ? 'Now visible to patients.' : 'Hidden from patients.'}`, 
+            type: 'success' 
+          });
+          await fetchModules();
+          handleMenuClose();
+        } else {
+          setToast({ message: data.message || `Failed to ${statusText} module`, type: 'error' });
+        }
+      } else {
+        const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
+        setToast({ message: errorData.message || `Failed to ${statusText} module`, type: 'error' });
+      }
+    } catch (error) {
+      console.error('Error toggling publish status:', error);
+      setToast({ message: `An error occurred while ${statusText}ing module`, type: 'error' });
     }
   };
 
@@ -1130,6 +1429,24 @@ const Education = ({ socket }) => {
                   </MenuItem>
                   <MenuItem onClick={() => {
                     if (selectedModuleForAction) {
+                      handleTogglePublishStatus(selectedModuleForAction);
+                    }
+                  }}>
+                    <ListItemIcon>
+                      {(selectedModuleForAction?.is_published === 1 || selectedModuleForAction?.is_published === true) ? (
+                        <VisibilityOffIcon fontSize="small" />
+                      ) : (
+                        <VisibilityIcon fontSize="small" />
+                      )}
+                    </ListItemIcon>
+                    <ListItemText>
+                      {(selectedModuleForAction?.is_published === 1 || selectedModuleForAction?.is_published === true) 
+                        ? 'Unpublish' 
+                        : 'Publish'}
+                    </ListItemText>
+                  </MenuItem>
+                  <MenuItem onClick={() => {
+                    if (selectedModuleForAction) {
                       handleDeleteModule(selectedModuleForAction.id);
                       handleMenuClose();
                     }
@@ -1175,9 +1492,34 @@ const Education = ({ socket }) => {
                     >
                       {module.title}
                     </Typography>
-                    {isModuleCompleted(module.id) && (
-                      <CheckCircleIcon sx={{ color: '#4caf50', fontSize: 24 }} />
-                    )}
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                      {isModuleCompleted(module.id) && (
+                        <CheckCircleIcon sx={{ color: '#4caf50', fontSize: 24 }} />
+                      )}
+                      {isAdmin && (
+                        <Chip
+                          icon={(module.is_published === 1 || module.is_published === true) ? (
+                            <VisibilityIcon sx={{ fontSize: 14 }} />
+                          ) : (
+                            <VisibilityOffIcon sx={{ fontSize: 14 }} />
+                          )}
+                          label={(module.is_published === 1 || module.is_published === true) ? 'Published' : 'Unpublished'}
+                          size="small"
+                          sx={{
+                            backgroundColor: (module.is_published === 1 || module.is_published === true) 
+                              ? '#4caf50' 
+                              : '#ff9800',
+                            color: 'white',
+                            fontWeight: 600,
+                            fontSize: '10px',
+                            height: '20px',
+                            '& .MuiChip-icon': {
+                              color: 'white'
+                            }
+                          }}
+                        />
+                      )}
+                    </Box>
                   </Box>
                   <Typography
                     variant="body2"
@@ -1339,6 +1681,8 @@ const Education = ({ socket }) => {
   // Render Forum Tab
   const renderForumTab = () => {
     const filteredThreads = getFilteredThreads();
+    
+    console.log('[Education] renderForumTab - isAdmin:', isAdmin, 'filteredThreads:', filteredThreads.length);
 
     const renderThreadCard = (thread) => (
       <Card
@@ -1352,7 +1696,17 @@ const Education = ({ socket }) => {
             transform: 'translateY(-2px)'
           }
         }}
-        onClick={() => loadThreadDetails(thread.topic_id)}
+        onClick={(e) => {
+          // Don't navigate if clicking on admin buttons or buttons
+          if (e.target.closest('.admin-actions') || 
+              e.target.closest('button') || 
+              e.target.tagName === 'BUTTON' ||
+              e.target.closest('.MuiButton-root')) {
+            e.stopPropagation();
+            return;
+          }
+          loadThreadDetails(thread.topic_id);
+        }}
       >
         <CardContent>
           <Box sx={{ display: 'flex', gap: 2 }}>
@@ -1375,17 +1729,30 @@ const Education = ({ socket }) => {
                 <Typography variant="caption" sx={{ color: '#999' }}>
                   • {formatTimeAgo(thread.created_at)}
                 </Typography>
-                <Chip
-                  label={thread.category}
-                  size="small"
-                  sx={{
-                    ml: 'auto',
-                    backgroundColor: getCategoryColor(thread.category),
-                    color: 'white',
-                    fontWeight: 600,
-                    fontSize: '10px'
-                  }}
-                />
+                <Box sx={{ display: 'flex', gap: 1, ml: 'auto', alignItems: 'center' }}>
+                  {thread.status === 'pending' && (
+                    <Chip
+                      label="Pending"
+                      size="small"
+                      sx={{
+                        backgroundColor: '#ff9800',
+                        color: 'white',
+                        fontWeight: 600,
+                        fontSize: '10px'
+                      }}
+                    />
+                  )}
+                  <Chip
+                    label={thread.category}
+                    size="small"
+                    sx={{
+                      backgroundColor: getCategoryColor(thread.category),
+                      color: 'white',
+                      fontWeight: 600,
+                      fontSize: '10px'
+                    }}
+                  />
+                </Box>
               </Box>
               
               <Typography
@@ -1449,6 +1816,74 @@ const Education = ({ socket }) => {
                   {thread.views || 0} views
                 </Typography>
               </Box>
+              
+              {/* Admin moderation buttons - Show for all posts if admin, or pending posts */}
+              {isAdmin && (
+                <Box 
+                  className="admin-actions" 
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  sx={{ 
+                    display: 'flex', 
+                    flexDirection: 'column',
+                    gap: 1, 
+                    mt: 2, 
+                    pt: 2, 
+                    borderTop: '1px solid #e0e0e0', 
+                    backgroundColor: thread.status === 'pending' ? '#fff3cd' : '#f0f0f0',
+                    cursor: 'default'
+                  }}
+                >
+                  <Typography variant="caption" sx={{ width: '100%', mb: 1, color: '#666', fontSize: '10px' }}>
+                    Admin: Status = {thread.status || 'undefined'} | Post ID = {thread.post_id || thread.topic_id}
+                  </Typography>
+                  {thread.status === 'pending' ? (
+                    <Box sx={{ display: 'flex', gap: 1 }}>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        color="success"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          console.log('[Education] Approving post:', thread.post_id || thread.topic_id);
+                          const postId = thread.post_id || thread.topic_id;
+                          handleApprovePost(postId);
+                          return false;
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        sx={{ flex: 1, fontWeight: 600 }}
+                      >
+                        ✓ Approve
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        color="error"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          console.log('[Education] Declining post:', thread.post_id || thread.topic_id);
+                          const postId = thread.post_id || thread.topic_id;
+                          handleDeclinePost(postId);
+                          return false;
+                        }}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        sx={{ flex: 1, fontWeight: 600 }}
+                      >
+                        ✗ Decline
+                      </Button>
+                    </Box>
+                  ) : (
+                    <Typography variant="caption" sx={{ color: '#999', fontStyle: 'italic' }}>
+                      {thread.status === 'posted' ? 'Already approved' : thread.status === 'decline' ? 'Declined' : `Status: ${thread.status || 'unknown'}`}
+                    </Typography>
+                  )}
+                </Box>
+              )}
             </Box>
           </Box>
         </CardContent>
@@ -1510,7 +1945,7 @@ const Education = ({ socket }) => {
                 {post.content}
               </Typography>
               
-              <Box sx={{ display: 'flex', gap: 2, alignItems: 'center' }}>
+              <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
                 <IconButton
                   size="small"
                   onClick={() => handleReaction(post.post_id, 'like')}
@@ -1559,6 +1994,30 @@ const Education = ({ socket }) => {
                   </Button>
                 )}
               </Box>
+              
+              {/* Admin moderation buttons for pending replies */}
+              {isAdmin && post.status === 'pending' && (
+                <Box sx={{ display: 'flex', gap: 1, mt: 2, pt: 2, borderTop: '1px solid #e0e0e0' }}>
+                  <Button
+                    size="small"
+                    variant="contained"
+                    color="success"
+                    onClick={() => handleApproveReply(post.reply_id || post.post_id)}
+                    sx={{ flex: 1 }}
+                  >
+                    ✓ Approve Reply
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="error"
+                    onClick={() => handleDeclineReply(post.reply_id || post.post_id)}
+                    sx={{ flex: 1 }}
+                  >
+                    ✗ Decline Reply
+                  </Button>
+                </Box>
+              )}
             </Box>
           </Box>
           
@@ -1592,15 +2051,29 @@ const Education = ({ socket }) => {
             gap: 2,
           }}
         >
-          <Typography
-            variant="h6"
-            sx={{
-              fontWeight: 700,
-              color: '#333',
-            }}
-          >
-            Community Forum
-          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <Typography
+              variant="h6"
+              sx={{
+                fontWeight: 700,
+                color: '#333',
+              }}
+            >
+              Community Forum
+            </Typography>
+            {isAdmin && (
+              <Chip
+                label={`ADMIN - ${filteredThreads.filter(t => t.status === 'pending').length} Pending`}
+                size="small"
+                sx={{
+                  backgroundColor: '#ff9800',
+                  color: 'white',
+                  fontWeight: 600,
+                  fontSize: '11px'
+                }}
+              />
+            )}
+          </Box>
           <Button
             variant="contained"
             startIcon={<AddIcon />}
@@ -1840,11 +2313,46 @@ const Education = ({ socket }) => {
                           fontSize: '10px'
                         }}
                       />
+                      {selectedThread.status === 'pending' && (
+                        <Chip
+                          label="Pending"
+                          size="small"
+                          sx={{
+                            backgroundColor: '#ff9800',
+                            color: 'white',
+                            height: '20px',
+                            fontSize: '10px'
+                          }}
+                        />
+                      )}
                     </Box>
                   </Box>
-                  <IconButton onClick={() => setShowThreadDialog(false)}>
-                    <CloseIcon />
-                  </IconButton>
+                  <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                    {/* Admin moderation buttons for pending thread */}
+                    {isAdmin && selectedThread.status === 'pending' && (
+                      <>
+                        <Button
+                          size="small"
+                          variant="contained"
+                          color="success"
+                          onClick={() => handleApprovePost(selectedThread.post_id || selectedThread.topic_id)}
+                        >
+                          ✓ Approve
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          color="error"
+                          onClick={() => handleDeclinePost(selectedThread.post_id || selectedThread.topic_id)}
+                        >
+                          ✗ Decline
+                        </Button>
+                      </>
+                    )}
+                    <IconButton onClick={() => setShowThreadDialog(false)}>
+                      <CloseIcon />
+                    </IconButton>
+                  </Box>
                 </Box>
               </DialogTitle>
               
@@ -1865,6 +2373,35 @@ const Education = ({ socket }) => {
                     ))}
                   </Box>
                 )}
+                
+                {/* Reaction buttons for main post */}
+                <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', mb: 3, flexWrap: 'wrap' }}>
+                  <IconButton
+                    size="small"
+                    onClick={() => handleReaction(selectedThread.post_id || selectedThread.topic_id, 'like')}
+                    sx={{
+                      color: selectedThread.user_reactions?.includes('like') ? '#D84040' : '#666'
+                    }}
+                  >
+                    <ThumbUpIcon sx={{ fontSize: 18 }} />
+                  </IconButton>
+                  <Typography variant="caption" sx={{ color: '#666' }}>
+                    {selectedThread.reactions?.like || 0}
+                  </Typography>
+                  
+                  <IconButton
+                    size="small"
+                    onClick={() => handleReaction(selectedThread.post_id || selectedThread.topic_id, 'love')}
+                    sx={{
+                      color: selectedThread.user_reactions?.includes('love') ? '#e91e63' : '#666'
+                    }}
+                  >
+                    <FavoriteIcon sx={{ fontSize: 18 }} />
+                  </IconButton>
+                  <Typography variant="caption" sx={{ color: '#666' }}>
+                    {selectedThread.reactions?.love || 0}
+                  </Typography>
+                </Box>
                 
                 <Divider sx={{ my: 3 }} />
                 

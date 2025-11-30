@@ -33,6 +33,7 @@ import Profile from './components/Profile.jsx';
 import Settings from './components/Settings.jsx';
 import MedicationReminders from './components/MedicationReminders.jsx';
 import Medications from './components/Medications.jsx';
+import MedicationManagement from './components/MedicationManagement.jsx';
 import RefillRequests from './components/RefillRequests.jsx';
 import MyAppointments from './components/MyAppointments.jsx';
 import AppointmentRequests from './components/AppointmentRequests.jsx';
@@ -229,6 +230,14 @@ export default function App() {
             }
           />
           <Route
+            path="/medication-management"
+            element={
+              <MainLayout socket={socket}>
+                <MedicationManagement socket={socket} />
+              </MainLayout>
+            }
+          />
+          <Route
             path="/refill-requests"
             element={
               <MainLayout socket={socket}>
@@ -320,11 +329,29 @@ export default function App() {
             }
           />
           <Route
+            path="/my-medications"
+            element={
+              <MainLayout socket={socket}>
+                <MedicationReminders socket={socket} />
+              </MainLayout>
+            }
+          />
+          <Route
             path="/my-appointments"
             element={
               <MainLayout socket={socket}>
                 <ProtectedRoute allowedRoles={['patient']}>
                   <MyAppointments socket={socket} />
+                </ProtectedRoute>
+              </MainLayout>
+            }
+          />
+          <Route
+            path="/my-medications"
+            element={
+              <MainLayout socket={socket}>
+                <ProtectedRoute allowedRoles={['patient']}>
+                  <Medications socket={socket} />
                 </ProtectedRoute>
               </MainLayout>
             }

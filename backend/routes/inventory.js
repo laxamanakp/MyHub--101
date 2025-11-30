@@ -6,6 +6,12 @@ import { authenticateToken } from './auth.js';
 
 const router = express.Router();
 
+// Socket.IO instance (set by server.js)
+let io = null;
+export const setSocketIO = (socketIO) => {
+  io = socketIO;
+};
+
 // Get all inventory items
 router.get('/', async (req, res) => {
   try {
@@ -203,6 +209,18 @@ router.post('/', authenticateToken, async (req, res) => {
       });
     }
 
+    // Emit real-time inventory update
+    if (io) {
+      io.emit('inventoryUpdated', {
+        inventory_id,
+        action: 'created',
+        medication_id,
+        facility_id,
+        quantity_on_hand,
+        timestamp: new Date().toISOString()
+      });
+    }
+
     res.status(201).json({
       success: true,
       message: 'Inventory item added successfully',
@@ -343,6 +361,18 @@ router.put('/:id', async (req, res) => {
         ip_address: getClientIp(req),
         user_agent: req.headers['user-agent'],
         status: 'success',
+      });
+    }
+
+    // Emit real-time inventory update
+    if (io) {
+      io.emit('inventoryUpdated', {
+        inventory_id: id,
+        action: 'updated',
+        medication_id: oldValue.medication_id,
+        facility_id: oldValue.facility_id,
+        quantity_on_hand: quantity_on_hand !== undefined ? quantity_on_hand : oldValue.quantity_on_hand,
+        timestamp: new Date().toISOString()
       });
     }
 
@@ -519,6 +549,19 @@ router.post('/:id/restock', authenticateToken, async (req, res) => {
         ip_address: getClientIp(req),
         user_agent: req.headers['user-agent'],
         status: 'success',
+      });
+    }
+
+    // Emit real-time inventory update
+    if (io) {
+      io.emit('inventoryUpdated', {
+        inventory_id: id,
+        action: 'restocked',
+        medication_id: inventoryItem.medication_id,
+        facility_id: inventoryItem.facility_id,
+        quantity_on_hand: newQuantity,
+        quantity_change: quantityChange,
+        timestamp: new Date().toISOString()
       });
     }
 

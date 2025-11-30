@@ -119,6 +119,54 @@ const MedicationReminders = () => {
       }
     });
 
+    // Listen for refill request created event (real-time update)
+    socket.on('refillRequestCreated', (data) => {
+      console.log('📋 Refill request created (real-time):', data);
+      
+      // Only refresh if this is for the current patient
+      if (data.patient_id === patientId) {
+        // Refresh refill requests list
+        if (activeTab === 'refills') {
+          fetchRefillRequests().catch(err => console.error('Error fetching refill requests:', err));
+        }
+        
+        setToast({
+          message: data.message || 'Refill request created successfully',
+          type: 'success',
+        });
+      }
+    });
+
+    // Listen for refill request updated event (real-time update)
+    socket.on('refillRequestUpdated', (data) => {
+      console.log('🔄 Refill request updated (real-time):', data);
+      
+      // Only refresh if this is for the current patient
+      if (data.patient_id === patientId) {
+        // Refresh refill requests list
+        if (activeTab === 'refills') {
+          fetchRefillRequests().catch(err => console.error('Error fetching refill requests:', err));
+        }
+        
+        // Show status-specific message
+        let message = data.message || 'Refill request updated';
+        if (data.status === 'approved') {
+          message = '✅ Your refill request has been approved!';
+        } else if (data.status === 'declined') {
+          message = '❌ Your refill request has been declined';
+        } else if (data.status === 'ready') {
+          message = '📦 Your medication is ready for pickup!';
+        } else if (data.status === 'dispensed') {
+          message = '💊 Your medication has been dispensed';
+        }
+        
+        setToast({
+          message: message,
+          type: data.status === 'declined' ? 'error' : 'success',
+        });
+      }
+    });
+
     socket.on('disconnect', () => {
       console.log('❌ MedicationReminders: Socket disconnected');
     });
@@ -941,6 +989,19 @@ const MedicationReminders = () => {
 
       const data = await response.json();
 
+      if (!response.ok) {
+        // Log detailed error information
+        console.error('Refill request error response:', {
+          status: response.status,
+          statusText: response.statusText,
+          data: data
+        });
+        
+        // Show more detailed error message
+        const errorMessage = data.error || data.message || `Server error (${response.status})`;
+        throw new Error(errorMessage);
+      }
+
       if (data.success) {
         setToast({
           message: 'Refill request submitted successfully',
@@ -967,6 +1028,10 @@ const MedicationReminders = () => {
       }
     } catch (error) {
       console.error('Error submitting refill request:', error);
+      console.error('Error details:', {
+        message: error.message,
+        stack: error.stack
+      });
       setToast({
         message: 'Failed to submit refill request: ' + error.message,
         type: 'error',

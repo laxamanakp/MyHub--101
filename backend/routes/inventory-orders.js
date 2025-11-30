@@ -487,6 +487,111 @@ router.put('/:id/receive', authenticateToken, async (req, res) => {
   }
 });
 
+// Update order status
+router.put('/:id/status', authenticateToken, async (req, res) => {
+  let userInfo = null;
+
+  try {
+    const { id } = req.params;
+    const { status, notes } = req.body;
+
+    // Get user info for audit logging
+    if (req.user?.user_id) {
+      userInfo = await getUserInfoForAudit(req.user.user_id);
+    }
+
+    // Validate status
+    const validStatuses = ['pending', 'ordered', 'in_transit', 'received', 'partial', 'cancelled'];
+    if (!validStatuses.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid status. Must be one of: ${validStatuses.join(', ')}`,
+      });
+    }
+
+    // Check if order exists
+    const [order] = await db.query(
+      'SELECT * FROM inventory_orders WHERE order_id = ?',
+      [id]
+    );
+
+    if (order.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found',
+      });
+    }
+
+    const oldStatus = order[0].status;
+
+    // Prevent invalid status transitions
+    if (oldStatus === 'received' && status !== 'received') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot change status of a received order',
+      });
+    }
+
+    if (oldStatus === 'cancelled' && status !== 'cancelled') {
+      return res.status(400).json({
+        success: false,
+        message: 'Cannot change status of a cancelled order',
+      });
+    }
+
+    // Update order status
+    const updateQuery = `
+      UPDATE inventory_orders SET
+        status = ?,
+        notes = CASE 
+          WHEN ? IS NOT NULL THEN CONCAT(COALESCE(notes, ''), '\n', ?)
+          ELSE notes
+        END
+      WHERE order_id = ?
+    `;
+
+    await db.query(updateQuery, [
+      status,
+      notes,
+      `[${new Date().toISOString()}] Status changed from ${oldStatus} to ${status}${notes ? ': ' + notes : ''}`,
+      id
+    ]);
+
+    // Log audit entry
+    if (userInfo) {
+      await logAudit({
+        user_id: userInfo.user_id,
+        user_name: userInfo.user_name,
+        user_role: userInfo.user_role,
+        action: 'UPDATE',
+        module: 'Inventory',
+        entity_type: 'inventory_order',
+        entity_id: id,
+        record_id: id,
+        old_value: { status: oldStatus },
+        new_value: { status },
+        change_summary: `Order status changed from ${oldStatus} to ${status}`,
+        ip_address: getClientIp(req),
+        user_agent: req.headers['user-agent'],
+        status: 'success',
+      });
+    }
+
+    res.json({
+      success: true,
+      message: 'Order status updated successfully',
+      data: { order_id: id, old_status: oldStatus, new_status: status },
+    });
+  } catch (error) {
+    console.error('Error updating order status:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update order status',
+      error: error.message,
+    });
+  }
+});
+
 // Cancel order
 router.put('/:id/cancel', authenticateToken, async (req, res) => {
   let userInfo = null;

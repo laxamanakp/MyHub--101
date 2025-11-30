@@ -26,6 +26,59 @@ const BranchManagement = () => {
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(false);
 
+  // Helper function to parse address (handles both JSON objects and strings)
+  const parseAddress = (address) => {
+    // If address is already an object, return it (with defaults for missing fields)
+    if (address && typeof address === 'object' && !Array.isArray(address)) {
+      return {
+        street: address.street || '',
+        city: address.city || '',
+        province: address.province || '',
+        zip_code: address.zip_code || '',
+      };
+    }
+
+    // If address is a string, try to parse it as JSON first
+    if (typeof address === 'string') {
+      // Try to parse as JSON
+      try {
+        const parsed = JSON.parse(address);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return {
+            street: parsed.street || '',
+            city: parsed.city || '',
+            province: parsed.province || '',
+            zip_code: parsed.zip_code || '',
+          };
+        }
+      } catch (e) {
+        // Not JSON, treat as comma-separated string
+      }
+
+      // If not JSON or parsing failed, treat as comma-separated string
+      const parts = address.split(',').map(part => part.trim()).filter(part => part);
+      
+      if (parts.length === 0) {
+        return { street: '', city: '', province: '', zip_code: '' };
+      } else if (parts.length === 1) {
+        return { street: parts[0], city: '', province: '', zip_code: '' };
+      } else if (parts.length === 2) {
+        return { street: parts[0], city: parts[1], province: '', zip_code: '' };
+      } else {
+        // If 3 or more parts, treat first as street, second as city, rest as province
+        return {
+          street: parts[0],
+          city: parts[1],
+          province: parts.slice(2).join(', '),
+          zip_code: '',
+        };
+      }
+    }
+
+    // Default empty address
+    return { street: '', city: '', province: '', zip_code: '' };
+  };
+
   // Fetch branches from API
   const fetchBranches = async () => {
     try {
@@ -33,24 +86,56 @@ const BranchManagement = () => {
       // Remove is_active filter to fetch all records
       const response = await fetch(`${API_URL}/facilities`);
       const data = await response.json();
-      if (data.success) {
-        const mappedBranches = data.data.map((facility) => ({
-          id: facility.facility_id,
-          branchName: facility.facility_name,
-          facilityType: facility.facility_type,
-          address: facility.address,
-          regionId: facility.region_id,
-          regionName: facility.region_name,
-          regionCode: facility.region_code,
-          contactPerson: facility.contact_person,
-          contactNumber: facility.contact_number,
-          email: facility.email,
-          isActive: facility.is_active === 1 ? 'Active' : 'Inactive', // Display as text
-          createdAt: facility.created_at,
-          updatedAt: facility.updated_at,
-        }));
+      
+      if (data.success && Array.isArray(data.data)) {
+        
+        const mappedBranches = data.data.map((facility) => {
+          try {
+            return {
+              id: facility.facility_id,
+              branchName: facility.facility_name,
+              facilityType: facility.facility_type,
+              address: parseAddress(facility.address),
+              regionId: facility.region_id,
+              regionName: facility.region_name,
+              regionCode: facility.region_code,
+              contactPerson: facility.contact_person,
+              contactNumber: facility.contact_number,
+              email: facility.email,
+              isActive: facility.is_active === 1 ? 'Active' : 'Inactive', // Display as text
+              createdAt: facility.created_at,
+              updatedAt: facility.updated_at,
+            };
+          } catch (err) {
+            console.error('Error mapping facility:', facility, err);
+            // Return a default structure if mapping fails
+            return {
+              id: facility.facility_id,
+              branchName: facility.facility_name || '',
+              facilityType: facility.facility_type || '',
+              address: { street: '', city: '', province: '' },
+              regionId: facility.region_id,
+              regionName: facility.region_name,
+              regionCode: facility.region_code,
+              contactPerson: facility.contact_person,
+              contactNumber: facility.contact_number,
+              email: facility.email,
+              isActive: facility.is_active === 1 ? 'Active' : 'Inactive',
+              createdAt: facility.created_at,
+              updatedAt: facility.updated_at,
+            };
+          }
+        });
 
         setBranches(mappedBranches);
+      } else {
+        console.error('Invalid response structure:', data);
+        setToast({
+          message: 'Invalid data format received',
+          type: 'error',
+        });
+        // Set empty array to prevent showing stale data
+        setBranches([]);
       }
     } catch (error) {
       console.error('Error fetching branches:', error);
@@ -58,6 +143,8 @@ const BranchManagement = () => {
         message: 'Failed to load branches',
         type: 'error',
       });
+      // Set empty array on error
+      setBranches([]);
     } finally {
       setLoading(false);
     }
@@ -110,6 +197,7 @@ const BranchManagement = () => {
         street: '',
         city: '',
         province: '',
+        zip_code: '',
       },
       regionId: '',
       regionName: '',
@@ -124,11 +212,21 @@ const BranchManagement = () => {
   };
 
   const handleEditBranch = (branch) => {
+    // Ensure address is always an object
+    const addressObj = typeof branch.address === 'string' 
+      ? parseAddress(branch.address)
+      : (branch.address || { street: '', city: '', province: '', zip_code: '' });
+    
+    // Ensure zip_code exists even if it wasn't in the parsed address
+    if (!addressObj.zip_code) {
+      addressObj.zip_code = '';
+    }
+
     setSelectedBranch({
       id: branch.id,
       branchName: branch.branchName,
       facilityType: branch.facilityType,
-      address: branch.address,
+      address: addressObj,
       regionId: branch.regionId,
       regionName: branch.regionName,
       regionCode: branch.regionCode,
@@ -170,6 +268,91 @@ const BranchManagement = () => {
           type: 'error',
         });
       }
+    }
+  };
+
+  const handleSaveBranch = async () => {
+    // Validate required fields
+    if (!selectedBranch.branchName || !selectedBranch.branchName.trim()) {
+      setToast({
+        message: 'Branch name is required',
+        type: 'error',
+      });
+      return;
+    }
+
+    if (!selectedBranch.facilityType) {
+      setToast({
+        message: 'Facility type is required',
+        type: 'error',
+      });
+      return;
+    }
+
+    try {
+      setLoading(true);
+      
+      // Prepare address as JSON object
+      const addressObj = selectedBranch.address
+        ? {
+            street: selectedBranch.address.street || '',
+            city: selectedBranch.address.city || '',
+            province: selectedBranch.address.province || '',
+            zip_code: selectedBranch.address.zip_code || '',
+          }
+        : { street: '', city: '', province: '', zip_code: '' };
+
+      const payload = {
+        facility_name: selectedBranch.branchName.trim(),
+        facility_type: selectedBranch.facilityType,
+        address: addressObj,
+        region_id: selectedBranch.regionId || null,
+        contact_person: selectedBranch.contactPerson || null,
+        contact_number: selectedBranch.contactNumber || null,
+        email: selectedBranch.email || null,
+        is_active: selectedBranch.isActive === 'Active' || selectedBranch.isActive === true ? 1 : 0,
+      };
+
+      const url = modalType === 'add' 
+        ? `${API_URL}/facilities`
+        : `${API_URL}/facilities/${selectedBranch.id}`;
+      
+      const method = modalType === 'add' ? 'POST' : 'PUT';
+
+      const response = await fetch(url, {
+        method: method,
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json();
+
+      if (data.success) {
+        setToast({
+          message: modalType === 'add' 
+            ? 'Branch added successfully.' 
+            : 'Branch updated successfully.',
+          type: 'success',
+        });
+        setShowModal(false);
+        setSelectedBranch(null);
+        fetchBranches(); // Refresh list
+      } else {
+        setToast({
+          message: data.message || `Failed to ${modalType === 'add' ? 'add' : 'update'} branch`,
+          type: 'error',
+        });
+      }
+    } catch (error) {
+      console.error(`Error ${modalType === 'add' ? 'adding' : 'updating'} branch:`, error);
+      setToast({
+        message: `Failed to ${modalType === 'add' ? 'add' : 'update'} branch`,
+        type: 'error',
+      });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -471,24 +654,33 @@ const BranchManagement = () => {
           justifyContent: 'center',
           alignItems: 'center',
           zIndex: 1000,
+          paddingTop: '80px',
+          paddingBottom: '20px',
         }}
       >
         <div
           style={{
             background: 'white',
-            padding: '30px',
             borderRadius: '8px',
             width: '90%',
             maxWidth: '600px',
+            maxHeight: 'calc(90vh - 100px)',
             boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+            marginTop: '20px',
           }}
         >
+          {/* Header - Fixed */}
           <div
             style={{
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              marginBottom: '20px',
+              padding: '30px 30px 20px 30px',
+              borderBottom: '1px solid #e9ecef',
+              flexShrink: 0,
             }}
           >
             <h2 style={{ margin: 0, fontSize: '20px', fontWeight: '600' }}>
@@ -507,13 +699,22 @@ const BranchManagement = () => {
             </button>
           </div>
 
+          {/* Scrollable Content Area */}
           <div
             style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: '15px',
+              padding: '30px',
+              overflowY: 'auto',
+              flex: 1,
+              minHeight: 0,
             }}
           >
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr 1fr',
+                gap: '15px',
+              }}
+            >
             <div style={{ gridColumn: '1 / -1' }}>
               <label
                 style={{
@@ -731,6 +932,32 @@ const BranchManagement = () => {
                 placeholder="e.g., Metro Manila"
               />
             </div>
+            <div>
+              <label
+                style={{
+                  display: 'block',
+                  marginBottom: '5px',
+                  fontSize: '14px',
+                  fontWeight: '500',
+                }}
+              >
+                Zip Code
+              </label>
+              <input
+                type="text"
+                name="address.zip_code"
+                value={selectedBranch.address?.zip_code || ''}
+                onChange={handleInputChange}
+                style={{
+                  padding: '8px 12px',
+                  border: '1px solid #ced4da',
+                  borderRadius: '4px',
+                  width: '100%',
+                  fontSize: '14px',
+                }}
+                placeholder="e.g., 1000"
+              />
+            </div>
             <div style={{ gridColumn: '1 / -1' }}>
               <label
                 style={{
@@ -841,14 +1068,18 @@ const BranchManagement = () => {
                 <option value="Inactive">Inactive</option>
               </select>
             </div>
+            </div>
           </div>
 
+          {/* Footer - Fixed */}
           <div
             style={{
               display: 'flex',
               justifyContent: 'flex-end',
               gap: '10px',
-              marginTop: '20px',
+              padding: '20px 30px',
+              borderTop: '1px solid #e9ecef',
+              flexShrink: 0,
             }}
           >
             <button

@@ -22,10 +22,12 @@ dependencies:
   google_fonts: ^6.2.1
   url_launcher: ^6.2.5
   flutter_svg: ^2.0.10+1
-  # Optional: Uncomment to enable local notifications
-  # flutter_local_notifications: ^17.0.0
-  # Optional: Uncomment to enable sound notifications
-  # audioplayers: ^6.0.0
+  # Local notifications for medication reminders
+  flutter_local_notifications: ^17.0.0
+  # Sound notifications for medication alarms
+  audioplayers: ^6.0.0
+  # Timezone support for scheduling notifications
+  timezone: ^0.9.4
 
 
 

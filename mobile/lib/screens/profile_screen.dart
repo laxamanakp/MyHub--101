@@ -294,11 +294,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Container(
       margin: EdgeInsets.symmetric(horizontal: 16),
       decoration: BoxDecoration(
-        color: accentColor,
+        color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: primaryDarkColor.withOpacity(0.15),
+            color: Colors.black.withOpacity(0.05),
             blurRadius: 12,
             offset: Offset(0, 4),
           ),
@@ -449,11 +449,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     return Container(
       margin: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: accentColor,
+        color: Colors.white,
         borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
-            color: primaryDarkColor.withOpacity(0.15),
+            color: Colors.black.withOpacity(0.05),
             blurRadius: 12,
             offset: Offset(0, 4),
           ),

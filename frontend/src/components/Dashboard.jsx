@@ -61,10 +61,11 @@ const Dashboard = ({ socket }) => {
 
   // Admin/Staff data
   const [stats, setStats] = useState({
-    totalPatients: 3, // Updated to match requested values
-    todayAppointments: 0, // Updated to match requested values
-    lowStockAlerts: 1, // Updated to match requested values
-    monthlyPrescriptions: 3, // Updated to match requested values
+    totalPatients: 0,
+    todayAppointments: 0,
+    lowStockAlerts: 0,
+    monthlyPrescriptions: 0,
+    monthlyAppointments: 0,
   });
 
   const [patientRegistrationData, setPatientRegistrationData] = useState([]);
@@ -141,12 +142,13 @@ const Dashboard = ({ socket }) => {
       if (overviewResponse.ok) {
         const overviewData = await overviewResponse.json();
         if (overviewData.success && overviewData.stats) {
-          // Override with the requested values
+          // Use the actual API response data
           setStats({
-            totalPatients: 3,
-            todayAppointments: 0,
-            lowStockAlerts: 1,
-            monthlyPrescriptions: 3,
+            totalPatients: overviewData.stats.totalPatients || 0,
+            todayAppointments: overviewData.stats.todayAppointments || 0,
+            lowStockAlerts: overviewData.stats.lowStockAlerts || 0,
+            monthlyPrescriptions: overviewData.stats.monthlyPrescriptions || 0,
+            monthlyAppointments: overviewData.stats.monthlyAppointments || 0,
           });
         }
       }
@@ -256,10 +258,13 @@ const Dashboard = ({ socket }) => {
         currentUser.patientId;
       if (!patientId) return;
 
-      // Fetch appointments
-      const appointmentsResponse = await fetch(`${API_BASE_URL}/appointments`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      // Fetch appointments - filter by patient_id for explicit filtering
+      const appointmentsResponse = await fetch(
+        `${API_BASE_URL}/appointments?patient_id=${patientId}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
       if (appointmentsResponse.ok) {
         const appointmentsData = await appointmentsResponse.json();
         if (appointmentsData.success) {
@@ -318,21 +323,10 @@ const Dashboard = ({ socket }) => {
             }
           });
           setTodayMedications(todayMeds);
-        }
-      }
 
-      // Fetch reminders (from medication adherence)
-      const remindersResponse = await fetch(
-        `${API_BASE_URL}/prescriptions?patient_id=${patientId}&status=active`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      if (remindersResponse.ok) {
-        const remindersData = await remindersResponse.json();
-        if (remindersData.success) {
+          // Build active reminders from the same prescriptions data (avoid duplicate API call)
           const activeRemindersList = [];
-          (remindersData.data || []).forEach((prescription) => {
+          (prescriptionsData.data || []).forEach((prescription) => {
             if (prescription.items && prescription.items.length > 0) {
               prescription.items.forEach((item) => {
                 activeRemindersList.push({
@@ -390,6 +384,44 @@ const Dashboard = ({ socket }) => {
         </Box>
       </CardContent>
     </Card>
+  );
+
+  const ChartCard = ({ title, subtitle, children, footer }) => (
+    <Paper
+      sx={{
+        p: 3,
+        height: 420,
+        backgroundColor: '#ffffff',
+        borderRadius: '16px',
+        boxShadow: '0 20px 45px rgba(15, 23, 42, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <Typography
+        variant="h6"
+        sx={{ fontWeight: 700, color: '#1b2559', mb: subtitle ? 0.5 : 2, fontSize: '18px' }}
+      >
+        {title}
+      </Typography>
+      {subtitle && (
+        <Typography
+          variant="body2"
+          sx={{ color: '#94a3b8', mb: 2, fontSize: '13px', letterSpacing: 1, textTransform: 'uppercase' }}
+        >
+          {subtitle}
+        </Typography>
+      )}
+      <Box sx={{ flex: 1, minHeight: 0 }}>{children}</Box>
+      {footer && (
+        <Typography
+          variant="body2"
+          sx={{ textAlign: 'center', mt: 1.5, color: '#64748b', fontWeight: 600 }}
+        >
+          {footer}
+        </Typography>
+      )}
+    </Paper>
   );
 
   // Patient Dashboard
@@ -851,278 +883,273 @@ const Dashboard = ({ socket }) => {
         </div>
       </div>
 
-      {/* Main Dashboard Row - Statistics Cards on Left, Graphs on Right */}
-      <Box sx={{ display: 'flex', gap: 3, mb: 3 }}>
-        {/* Left Section - Statistics Cards in 2x2 Grid */}
-        <Box sx={{ width: '30%' }}>
-          <Grid container spacing={2}>
-            <Grid item xs={6}>
-              <StatCard
-                title="Total Patients"
-                value={stats.totalPatients}
-                icon={<PeopleIcon sx={{ fontSize: 40 }} />}
-                color="#9c27b0"
-              />
-            </Grid>
-            <Grid item xs={6}>
-              <StatCard
-                title="Today's Appointments"
-                value={stats.todayAppointments}
-                icon={<AppointmentIcon sx={{ fontSize: 40 }} />}
-                color="#1976d2"
-              />
-            </Grid>
-            <Grid item xs={6}>
-              <StatCard
-                title="Low Stock Alerts"
-                value={stats.lowStockAlerts}
-                icon={<WarningIcon sx={{ fontSize: 40 }} />}
-                color="#ff9800"
-              />
-            </Grid>
-            <Grid item xs={6}>
-              <StatCard
-                title="Prescriptions This Month"
-                value={stats.monthlyPrescriptions}
-                icon={<PrescriptionIcon sx={{ fontSize: 40 }} />}
-                color="#ec407a"
-              />
-            </Grid>
+      {/* First Row - Statistics Cards in a Single Row */}
+      <Box sx={{ mb: 3 }}>
+        <Grid container spacing={2}>
+          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+            <StatCard
+              title="Total Patients"
+              value={stats.totalPatients}
+              icon={<PeopleIcon sx={{ fontSize: 40 }} />}
+              color="#9c27b0"
+            />
           </Grid>
-        </Box>
-
-        {/* Right Section - Graphs in a Single Row */}
-        <Box sx={{ width: '70%', display: 'flex', gap: 2, overflowX: 'auto' }}>
-          <Paper
-            sx={{
-              p: 2,
-              minWidth: 250,
-              maxWidth: 300,
-              height: 300,
-              backgroundColor: 'white',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              borderRadius: '8px',
-            }}
-          >
-            <Typography
-              variant="h6"
-              sx={{ fontWeight: 600, color: '#333', mb: 0.5 }}
-            >
-              Patient Enrollment Trend
-            </Typography>
-            <Typography
-              variant="body2"
-              sx={{ color: '#666', mb: 2, fontSize: '12px' }}
-            >
-              Last 6 Months
-            </Typography>
-            <ResponsiveContainer width="100%" height="85%">
-              {patientRegistrationData.length > 0 ? (
-                <AreaChart data={patientRegistrationData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
-                  <XAxis dataKey="name" stroke="#666" />
-                  <YAxis stroke="#666" />
-                  <Tooltip />
-                  <Area
-                    type="monotone"
-                    dataKey="patients"
-                    stroke="#1976d2"
-                    fill="#1976d2"
-                    fillOpacity={0.3}
-                  />
-                </AreaChart>
-              ) : (
-                <Box
-                  sx={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    height: '100%',
-                  }}
-                >
-                  <Typography variant="body2" color="text.secondary">
-                    No patient registration data available
-                  </Typography>
-                </Box>
-              )}
-            </ResponsiveContainer>
-          </Paper>
-
-          <Paper
-            sx={{
-              p: 2,
-              minWidth: 250,
-              maxWidth: 300,
-              height: 300,
-              backgroundColor: 'white',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              borderRadius: '8px',
-            }}
-          >
-            <Typography
-              variant="h6"
-              sx={{ fontWeight: 600, color: '#333', mb: 0.5 }}
-            >
-              Monthly Appointments
-            </Typography>
-            <Typography
-              variant="body2"
-              sx={{ color: '#666', mb: 2, fontSize: '12px' }}
-            >
-              Last 6 Months
-            </Typography>
-            <ResponsiveContainer width="100%" height="85%">
-              {monthlyAppointmentsData.length > 0 ? (
-                <BarChart data={monthlyAppointmentsData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
-                  <XAxis dataKey="name" stroke="#666" />
-                  <YAxis stroke="#666" />
-                  <Tooltip />
-                  <Bar dataKey="appointments" fill="#4caf50" />
-                </BarChart>
-              ) : (
-                <Box
-                  sx={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    height: '100%',
-                  }}
-                >
-                  <Typography variant="body2" color="text.secondary">
-                    No appointment data available
-                  </Typography>
-                </Box>
-              )}
-            </ResponsiveContainer>
-          </Paper>
-
-          <Paper
-            sx={{
-              p: 2,
-              minWidth: 250,
-              maxWidth: 300,
-              height: 300,
-              backgroundColor: 'white',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              borderRadius: '8px',
-            }}
-          >
-            <Typography
-              variant="h6"
-              sx={{ fontWeight: 600, color: '#333', mb: 2 }}
-            >
-              Risk Distribution
-            </Typography>
-            <ResponsiveContainer width="100%" height="85%">
-              {riskDistributionData.length > 0 ? (
-                <PieChart>
-                  <Pie
-                    data={riskDistributionData}
-                    cx="50%"
-                    cy="50%"
-                    labelLine={false}
-                    label={({ name, percent }) =>
-                      `${name} (${(percent * 100).toFixed(1)}%)`
-                    }
-                    outerRadius={80}
-                    fill="#8884d8"
-                    dataKey="value"
-                  >
-                    {riskDistributionData.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip />
-                </PieChart>
-              ) : (
-                <Box
-                  sx={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    height: '100%',
-                  }}
-                >
-                  <Typography variant="body2" color="text.secondary">
-                    No risk distribution data available
-                  </Typography>
-                </Box>
-              )}
-            </ResponsiveContainer>
-            {riskDistributionData.length > 0 && (
-              <Typography
-                variant="body2"
-                sx={{
-                  textAlign: 'center',
-                  mt: 1,
-                  color: '#666',
-                  fontWeight: 600,
-                }}
-              >
-                Total {stats.totalPatients || 0}
-              </Typography>
-            )}
-          </Paper>
-
-          <Paper
-            sx={{
-              p: 2,
-              minWidth: 250,
-              maxWidth: 300,
-              height: 300,
-              backgroundColor: 'white',
-              boxShadow: '0 2px 4px rgba(0,0,0,0.1)',
-              borderRadius: '8px',
-            }}
-          >
-            <Typography
-              variant="h6"
-              sx={{ fontWeight: 600, color: '#333', mb: 0.5 }}
-            >
-              Monthly Prescriptions
-            </Typography>
-            <Typography
-              variant="body2"
-              sx={{ color: '#666', mb: 2, fontSize: '12px' }}
-            >
-              Last 6 Months
-            </Typography>
-            <ResponsiveContainer width="100%" height="85%">
-              {monthlyPrescriptionsData.length > 0 ? (
-                <AreaChart data={monthlyPrescriptionsData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
-                  <XAxis dataKey="name" stroke="#666" />
-                  <YAxis stroke="#666" />
-                  <Tooltip />
-                  <Area
-                    type="monotone"
-                    dataKey="prescriptions"
-                    stroke="#9c27b0"
-                    fill="#9c27b0"
-                    fillOpacity={0.3}
-                  />
-                </AreaChart>
-              ) : (
-                <Box
-                  sx={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    height: '100%',
-                  }}
-                >
-                  <Typography variant="body2" color="text.secondary">
-                    No prescription data available
-                  </Typography>
-                </Box>
-              )}
-            </ResponsiveContainer>
-          </Paper>
-        </Box>
+          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+            <StatCard
+              title="Today's Appointments"
+              value={stats.todayAppointments}
+              icon={<AppointmentIcon sx={{ fontSize: 40 }} />}
+              color="#1976d2"
+            />
+          </Grid>
+          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+            <StatCard
+              title="Low Stock Alerts"
+              value={stats.lowStockAlerts}
+              icon={<WarningIcon sx={{ fontSize: 40 }} />}
+              color="#ff9800"
+            />
+          </Grid>
+          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+            <StatCard
+              title="Prescriptions This Month"
+              value={stats.monthlyPrescriptions}
+              icon={<PrescriptionIcon sx={{ fontSize: 40 }} />}
+              color="#ec407a"
+            />
+          </Grid>
+          <Grid item xs={12} sm={6} md={4} lg={2.4}>
+            <StatCard
+              title="Appointments This Month"
+              value={stats.monthlyAppointments}
+              icon={<CalendarIcon sx={{ fontSize: 40 }} />}
+              color="#4caf50"
+            />
+          </Grid>
+        </Grid>
       </Box>
 
-      {/* System Alerts Card */}
+      {/* Second Row - Charts/Reports in a Responsive Grid */}
+      <Box
+        sx={{
+          mb: 4,
+          width: '100%',
+          display: 'grid',
+          gap: 3,
+          gridTemplateColumns: {
+            xs: '1fr',
+            md: 'repeat(2, minmax(0, 1fr))',
+            xl: 'repeat(4, minmax(0, 1fr))',
+          },
+        }}
+      >
+        <ChartCard title="Patient Enrollment Trend" subtitle="Last 6 Months">
+          <ResponsiveContainer width="100%" height="100%">
+            {patientRegistrationData.length > 0 ? (
+              <AreaChart
+                data={patientRegistrationData}
+                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
+                <XAxis
+                  dataKey="name"
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <YAxis
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="patients"
+                  stroke="#4c6ef5"
+                  strokeWidth={3}
+                  fillOpacity={1}
+                  fill="url(#patientGradient)"
+                />
+                <defs>
+                  <linearGradient id="patientGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#4c6ef5" stopOpacity={0.3} />
+                    <stop offset="95%" stopColor="#4c6ef5" stopOpacity={0.05} />
+                  </linearGradient>
+                </defs>
+              </AreaChart>
+            ) : (
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  height: '100%',
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  No patient registration data available
+                </Typography>
+              </Box>
+            )}
+          </ResponsiveContainer>
+        </ChartCard>
+
+        <ChartCard title="Monthly Appointments" subtitle="Last 6 Months">
+          <ResponsiveContainer width="100%" height="100%">
+            {monthlyAppointmentsData.length > 0 ? (
+              <BarChart
+                data={monthlyAppointmentsData}
+                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
+                <XAxis
+                  dataKey="name"
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <YAxis
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <Tooltip
+                  cursor={{ fill: '#f8fafc' }}
+                  contentStyle={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                  }}
+                />
+                <Bar dataKey="appointments" fill="#10b981" radius={[12, 12, 0, 0]} />
+              </BarChart>
+            ) : (
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  height: '100%',
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  No appointment data available
+                </Typography>
+              </Box>
+            )}
+          </ResponsiveContainer>
+        </ChartCard>
+
+        <ChartCard
+          title="Risk Distribution"
+          footer={riskDistributionData.length > 0 ? `Total ${stats.totalPatients || 0}` : undefined}
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            {riskDistributionData.length > 0 ? (
+              <PieChart>
+                <Pie
+                  data={riskDistributionData}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={60}
+                  outerRadius={95}
+                  paddingAngle={4}
+                  dataKey="value"
+                >
+                  {riskDistributionData.map((entry, index) => (
+                    <Cell key={`cell-${index}`} fill={entry.color || '#4c6ef5'} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  formatter={(value, name, props) => [
+                    `${value.toFixed(1)}%`,
+                    props.payload.name,
+                  ]}
+                  contentStyle={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                  }}
+                />
+              </PieChart>
+            ) : (
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  height: '100%',
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  No risk distribution data available
+                </Typography>
+              </Box>
+            )}
+          </ResponsiveContainer>
+        </ChartCard>
+
+        <ChartCard title="Monthly Prescriptions" subtitle="Last 6 Months">
+          <ResponsiveContainer width="100%" height="100%">
+            {monthlyPrescriptionsData.length > 0 ? (
+              <AreaChart
+                data={monthlyPrescriptionsData}
+                margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
+                <XAxis
+                  dataKey="name"
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <YAxis
+                  stroke="#94a3b8"
+                  tick={{ fontSize: 12, fill: '#94a3b8' }}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="prescriptions"
+                  stroke="#ec4899"
+                  strokeWidth={3}
+                  fillOpacity={1}
+                  fill="url(#prescriptionGradient)"
+                />
+                <defs>
+                  <linearGradient id="prescriptionGradient" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#ec4899" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="#ec4899" stopOpacity={0.08} />
+                  </linearGradient>
+                </defs>
+              </AreaChart>
+            ) : (
+              <Box
+                sx={{
+                  display: 'flex',
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  height: '100%',
+                }}
+              >
+                <Typography variant="body2" color="text.secondary">
+                  No prescription data available
+                </Typography>
+              </Box>
+            )}
+          </ResponsiveContainer>
+        </ChartCard>
+      </Box>
+
+      {/* Third Section - System Alerts (Low Stock Alerts) */}
       <Paper
         sx={{
           p: 3,
@@ -1179,7 +1206,7 @@ const Dashboard = ({ socket }) => {
         </Paper>
       </Paper>
 
-      {/* Recent Activity Card */}
+      {/* Fourth Section - Recent Activity */}
       <Paper
         sx={{
           p: 3,

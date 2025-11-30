@@ -10,6 +10,8 @@ import 'lab_results_screen.dart';
 import 'profile_screen.dart';
 import 'counseling_screen.dart';
 import 'notifications_screen.dart';
+import 'feedback_screen.dart';
+import 'learn_screen.dart';
 
 class Dashboard extends StatefulWidget {
   const Dashboard({Key? key}) : super(key: key);
@@ -217,97 +219,102 @@ class _HomePageState extends State<_HomePage> {
                   ),
                 ),
                 padding: EdgeInsets.only(top: 50, left: 20, right: 20, bottom: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.home, color: Colors.white, size: 24),
-                            SizedBox(width: 8),
-                            Text(
-                              'My Hub Cares',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                        Row(
-                          children: [
-                            Stack(
-                              children: [
-                                IconButton(
-                                  onPressed: () {
-                                    Navigator.push(
-                                      context,
-                                      MaterialPageRoute(
-                                        builder: (context) => NotificationsScreen(),
-                                      ),
-                                    ).then((_) {
-                                      // Refresh notification count when returning
-                                      _loadNotificationCount();
-                                    });
-                                  },
-                                  icon: Icon(Icons.notifications, color: Colors.white, size: 24),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(Icons.home, color: Colors.white, size: 24),
+                              SizedBox(width: 8),
+                              Text(
+                                'My Hub Cares',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.bold,
                                 ),
-                                if (_unreadNotificationCount > 0)
-                                  Positioned(
-                                    right: 8,
-                                    top: 8,
-                                    child: Container(
-                                      padding: EdgeInsets.all(4),
-                                      decoration: BoxDecoration(
-                                        color: Color(0xFFEF4444),
-                                        shape: BoxShape.circle,
-                                      ),
-                                      constraints: BoxConstraints(
-                                        minWidth: 16,
-                                        minHeight: 16,
-                                      ),
-                                      child: Text(
-                                        _unreadNotificationCount > 9 ? '9+' : '$_unreadNotificationCount',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 10,
-                                          fontWeight: FontWeight.bold,
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Stack(
+                                children: [
+                                  IconButton(
+                                    onPressed: () {
+                                      Navigator.push(
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (context) => NotificationsScreen(),
                                         ),
-                                        textAlign: TextAlign.center,
+                                      ).then((_) {
+                                        // Refresh notification count when returning
+                                        _loadNotificationCount();
+                                      });
+                                    },
+                                    icon: Icon(Icons.notifications, color: Colors.white, size: 24),
+                                  ),
+                                  if (_unreadNotificationCount > 0)
+                                    Positioned(
+                                      right: 8,
+                                      top: 8,
+                                      child: Container(
+                                        padding: EdgeInsets.all(4),
+                                        decoration: BoxDecoration(
+                                          color: Color(0xFFEF4444),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        constraints: BoxConstraints(
+                                          minWidth: 16,
+                                          minHeight: 16,
+                                        ),
+                                        child: Text(
+                                          _unreadNotificationCount > 9 ? '9+' : '$_unreadNotificationCount',
+                                          style: TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                          textAlign: TextAlign.center,
+                                        ),
                                       ),
                                     ),
-                                  ),
-                              ],
-                            ),
-                            IconButton(
-                              onPressed: () {},
-                              icon: Icon(Icons.settings, color: Colors.white, size: 24),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: 20),
-                    Text(
-                      'Welcome back!',
-                      style: TextStyle(color: Colors.white70, fontSize: 16),
-                    ),
-                    Text(
-                      userName,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 24,
-                        fontWeight: FontWeight.bold,
+                                ],
+                              ),
+                              IconButton(
+                                onPressed: () {},
+                                icon: Icon(Icons.settings, color: Colors.white, size: 24),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
-                    ),
-                    Text(
-                      "It's my hub, and it's yours. Welcome Home! 🏠",
-                      style: TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                  ],
+                      SizedBox(height: 12),
+                      Text(
+                        'Welcome back!',
+                        style: TextStyle(color: Colors.white70, fontSize: 16),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        userName,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: 4),
+                      Text(
+                        "It's my hub, and it's yours. Welcome Home! 🏠",
+                        style: TextStyle(color: Colors.white70, fontSize: 11),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -436,10 +443,9 @@ class _HomePageState extends State<_HomePage> {
       {'icon': Icons.calendar_today, 'label': 'Appointments', 'page': AppointmentsScreen()},
       {'icon': Icons.medication, 'label': 'Medications', 'page': MedicationsScreen()},
       {'icon': Icons.description, 'label': 'Prescriptions', 'page': PrescriptionsScreen()},
-      {'icon': Icons.vaccines, 'label': 'Vaccines', 'page': null},
       {'icon': Icons.science, 'label': 'Lab Results', 'page': LabResultsScreen()},
-      {'icon': Icons.star, 'label': 'Feedback', 'page': null},
-      {'icon': Icons.menu_book, 'label': 'Learn', 'page': null},
+      {'icon': Icons.star, 'label': 'Feedback', 'page': FeedbackScreen()},
+      {'icon': Icons.menu_book, 'label': 'Learn', 'page': LearnScreen()},
       {'icon': Icons.person, 'label': 'Profile', 'page': ProfileScreen()},
     ];
 

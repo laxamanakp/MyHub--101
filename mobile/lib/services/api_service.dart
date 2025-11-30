@@ -667,9 +667,23 @@ class ApiService {
         return {'success': true, 'data': data['data']};
       }
       
-      final error = jsonDecode(response.body);
-      return {'success': false, 'message': error['message'] ?? 'Failed to create reminder'};
+      // Better error handling
+      String errorMessage = 'Failed to create reminder';
+      try {
+        final error = jsonDecode(response.body);
+        errorMessage = error['message'] ?? error['error'] ?? errorMessage;
+      } catch (_) {
+        errorMessage = 'Server error (${response.statusCode})';
+      }
+      
+      return {'success': false, 'message': errorMessage};
     } catch (e) {
+      if (e.toString().contains('Failed host lookup') || e.toString().contains('SocketException')) {
+        return {
+          'success': false, 
+          'message': 'Network error: Cannot connect to server. Please check your internet connection.'
+        };
+      }
       return {'success': false, 'message': 'Connection error: ${e.toString()}'};
     }
   }
@@ -1132,6 +1146,174 @@ class ApiService {
       }
       
       String errorMessage = 'Failed to create counseling session';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Get patient medications (for refill requests)
+  static Future<Map<String, dynamic>> getPatientMedications(String patientId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.get(
+        Uri.parse('$baseUrl/patients/$patientId/medications'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data'] ?? []};
+      }
+      
+      return {'success': false, 'message': 'Failed to fetch medications'};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Get refill requests
+  static Future<Map<String, dynamic>> getRefillRequests({String? patientId, String? status}) async {
+    try {
+      final headers = await getHeaders();
+      final params = <String, String>{};
+      if (patientId != null) params['patient_id'] = patientId;
+      if (status != null) params['status'] = status;
+      
+      final uri = Uri.parse('$baseUrl/refill-requests').replace(queryParameters: params);
+      final response = await http.get(uri, headers: headers);
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data'] ?? []};
+      }
+      
+      return {'success': false, 'message': 'Failed to fetch refill requests'};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Get dispense events for patient
+  static Future<Map<String, dynamic>> getDispenseEvents(String patientId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.get(
+        Uri.parse('$baseUrl/refill-requests/dispense-events/$patientId'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data'] ?? []};
+      }
+      
+      return {'success': false, 'message': 'Failed to fetch dispense events'};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Calculate remaining pills
+  static Future<Map<String, dynamic>> calculateRemainingPills({
+    required String patientId,
+    required String medicationId,
+    String? prescriptionId,
+  }) async {
+    try {
+      final headers = await getHeaders();
+      final params = <String, String>{};
+      if (prescriptionId != null) params['prescription_id'] = prescriptionId;
+      
+      final uri = Uri.parse('$baseUrl/refill-requests/calculate-remaining/$patientId/$medicationId')
+          .replace(queryParameters: params);
+      final response = await http.get(uri, headers: headers);
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data']};
+      }
+      
+      return {'success': false, 'message': 'Failed to calculate remaining pills'};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Submit refill request
+  static Future<Map<String, dynamic>> submitRefillRequest(Map<String, dynamic> requestData) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.post(
+        Uri.parse('$baseUrl/refill-requests'),
+        headers: headers,
+        body: jsonEncode(requestData),
+      );
+      
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data']};
+      }
+      
+      String errorMessage = 'Failed to submit refill request';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Update medication reminder
+  static Future<Map<String, dynamic>> updateMedicationReminder(String reminderId, Map<String, dynamic> reminderData) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.put(
+        Uri.parse('$baseUrl/medication-adherence/reminders/$reminderId'),
+        headers: headers,
+        body: jsonEncode(reminderData),
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data']};
+      }
+      
+      String errorMessage = 'Failed to update reminder';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Delete medication reminder
+  static Future<Map<String, dynamic>> deleteMedicationReminder(String reminderId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.delete(
+        Uri.parse('$baseUrl/medication-adherence/reminders/$reminderId'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data};
+      }
+      
+      String errorMessage = 'Failed to delete reminder';
       try {
         final errorData = jsonDecode(response.body);
         errorMessage = errorData['message'] ?? errorMessage;

@@ -13,10 +13,46 @@ const InventoryTransactions = ({ socket }) => {
     start_date: '',
     end_date: '',
   });
+  const [facilities, setFacilities] = useState([]);
+  const [searchTerm, setSearchTerm] = useState('');
 
   useEffect(() => {
     fetchTransactions();
+    fetchFacilities();
   }, [filters]);
+
+  // Real-time updates via Socket.IO
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleInventoryTransaction = (data) => {
+      console.log('📦 New inventory transaction:', data);
+      fetchTransactions(); // Refresh transactions list
+    };
+
+    const handleInventoryUpdate = (data) => {
+      console.log('📦 Inventory updated:', data);
+      fetchTransactions(); // Refresh to show updated quantities
+    };
+
+    socket.on('inventoryTransactionCreated', handleInventoryTransaction);
+    socket.on('inventoryUpdated', handleInventoryUpdate);
+
+    return () => {
+      socket.off('inventoryTransactionCreated', handleInventoryTransaction);
+      socket.off('inventoryUpdated', handleInventoryUpdate);
+    };
+  }, [socket]);
+
+  const fetchFacilities = async () => {
+    try {
+      const response = await fetch(`${API_BASE_URL}/facilities`);
+      const data = await response.json();
+      if (data.success) setFacilities(data.data);
+    } catch (error) {
+      console.error('Error fetching facilities:', error);
+    }
+  };
 
   const fetchTransactions = async () => {
     try {
@@ -92,7 +128,7 @@ const InventoryTransactions = ({ socket }) => {
         </p>
       </div>
 
-      {/* Filters */}
+      {/* Search and Filters */}
       <div style={{ 
         background: 'white', 
         padding: '20px', 
@@ -100,7 +136,59 @@ const InventoryTransactions = ({ socket }) => {
         marginBottom: '20px',
         boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
       }}>
+        {/* Search Bar */}
+        <div style={{ marginBottom: '20px' }}>
+          <div style={{ position: 'relative' }}>
+            <Search
+              size={18}
+              color="#6c757d"
+              style={{
+                position: 'absolute',
+                left: '10px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+              }}
+            />
+            <input
+              type="text"
+              placeholder="Search by medication name or facility..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              style={{
+                width: '100%',
+                padding: '8px 12px 8px 36px',
+                border: '1px solid #ced4da',
+                borderRadius: '4px',
+                maxWidth: '500px',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Advanced Filters */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px' }}>
+          <div>
+            <label style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', fontSize: '14px' }}>
+              Facility
+            </label>
+            <select
+              value={filters.facility_id}
+              onChange={(e) => setFilters({ ...filters, facility_id: e.target.value })}
+              style={{
+                width: '100%',
+                padding: '8px',
+                border: '1px solid #ced4da',
+                borderRadius: '4px',
+              }}
+            >
+              <option value="">All Facilities</option>
+              {facilities.map((facility) => (
+                <option key={facility.facility_id} value={facility.facility_id}>
+                  {facility.facility_name}
+                </option>
+              ))}
+            </select>
+          </div>
           <div>
             <label style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold', fontSize: '14px' }}>
               Transaction Type
@@ -189,7 +277,16 @@ const InventoryTransactions = ({ socket }) => {
                 </tr>
               </thead>
               <tbody>
-                {transactions.map((transaction) => (
+                {transactions
+                  .filter((transaction) => {
+                    if (!searchTerm) return true;
+                    const searchLower = searchTerm.toLowerCase();
+                    return (
+                      transaction.medication_name?.toLowerCase().includes(searchLower) ||
+                      transaction.facility_name?.toLowerCase().includes(searchLower)
+                    );
+                  })
+                  .map((transaction) => (
                   <tr key={transaction.transaction_id} style={{ borderBottom: '1px solid #dee2e6' }}>
                     <td style={{ padding: '12px' }}>
                       {new Date(transaction.transaction_date).toLocaleDateString()}

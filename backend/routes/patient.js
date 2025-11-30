@@ -782,15 +782,80 @@ router.get('/:patientId/medications', authenticateToken, async (req, res) => {
 
     // Check permissions: patient can only view their own, staff can view any
     if (req.user.role === 'patient') {
-      const patientIdFromUser = req.user.patient?.patient_id || req.user.patient_id;
-      if (patientIdFromUser !== patientId) {
-        return res.status(403).json({ success: false, message: 'Access denied' });
+      let patientIdFromUser = req.user.patient?.patient_id || req.user.patient_id;
+      
+      // If patient_id not in token, look it up from database using multiple methods
+      if (!patientIdFromUser) {
+        console.log('Patient ID not in token, looking up for user:', req.user.user_id);
+        
+        // Try multiple lookup methods
+        let [patients] = await db.query(
+          `SELECT patient_id FROM patients 
+           WHERE (created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?))
+           AND status = 'active'
+           LIMIT 1`,
+          [req.user.user_id, req.user.user_id]
+        );
+        
+        // If not found with status filter, try without status filter
+        if (patients.length === 0) {
+          console.log('No active patient found, trying without status filter...');
+          [patients] = await db.query(
+            `SELECT patient_id FROM patients 
+             WHERE created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?)
+             LIMIT 1`,
+            [req.user.user_id, req.user.user_id]
+          );
+        }
+        
+        // If still not found, try by email directly
+        if (patients.length === 0 && req.user.email) {
+          console.log('Trying to find patient by email:', req.user.email);
+          [patients] = await db.query(
+            `SELECT patient_id FROM patients 
+             WHERE email = ?
+             LIMIT 1`,
+            [req.user.email]
+          );
+        }
+        
+        if (patients.length > 0) {
+          patientIdFromUser = patients[0].patient_id;
+          console.log('✅ Found patient_id:', patientIdFromUser);
+        } else {
+          console.error('❌ Patient record not found for user:', req.user.user_id, req.user.email);
+          return res.status(403).json({ 
+            success: false, 
+            message: 'Patient record not found. Please contact support.' 
+          });
+        }
       }
+      
+      // Convert both to strings for comparison (UUIDs might be different types)
+      const userPatientIdStr = String(patientIdFromUser).trim();
+      const requestedPatientIdStr = String(patientId).trim();
+      
+      if (userPatientIdStr !== requestedPatientIdStr) {
+        console.error('Access denied: patientId mismatch', {
+          userPatientId: userPatientIdStr,
+          requestedPatientId: requestedPatientIdStr,
+          userId: req.user.user_id,
+          role: req.user.role,
+          email: req.user.email
+        });
+        return res.status(403).json({ 
+          success: false, 
+          message: 'Access denied: You can only view your own medications' 
+        });
+      }
+      
+      console.log('✅ Patient ID verified, proceeding with medication fetch');
     }
 
     // Get medications from prescriptions that have been dispensed
     // When a medication is dispensed, it automatically appears here for refill requests
     // (Same automatic behavior as reminders - dispense → automatically available for refill)
+    // Also include ART regimen medications that have been dispensed
     const query = `
       SELECT DISTINCT
         m.medication_id,
@@ -812,7 +877,9 @@ router.get('/:patientId/medications', authenticateToken, async (req, res) => {
         MAX(de.dispensed_date) as last_dispense_date,
         SUM(de.quantity_dispensed) as total_dispensed,
         f.facility_name,
-        u.full_name as prescriber_name
+        u.full_name as prescriber_name,
+        NULL as regimen_id,
+        NULL as regimen_drug_id
       FROM prescriptions p
       INNER JOIN prescription_items pi ON p.prescription_id = pi.prescription_id
       INNER JOIN medications m ON pi.medication_id = m.medication_id
@@ -827,10 +894,47 @@ router.get('/:patientId/medications', authenticateToken, async (req, res) => {
         pi.prescription_item_id, pi.dosage, pi.frequency, pi.quantity, pi.instructions,
         p.prescription_id, p.prescription_number, p.start_date, p.end_date, p.status,
         f.facility_name, u.full_name
-      ORDER BY MAX(de.dispensed_date) DESC, m.medication_name ASC
+      
+      UNION ALL
+      
+      -- ART Regimen medications that have been dispensed
+      SELECT DISTINCT
+        m.medication_id,
+        m.medication_name,
+        m.generic_name,
+        m.form,
+        m.strength,
+        m.is_art,
+        NULL as prescription_item_id,
+        ard.dosage,
+        CONCAT(ard.pills_per_day, ' pill(s) per day') as frequency,
+        ard.pills_dispensed as prescribed_quantity,
+        NULL as instructions,
+        NULL as prescription_id,
+        CONCAT('ART-', ar.regimen_id) as prescription_number,
+        ar.start_date,
+        ar.stop_date as end_date,
+        ar.status as prescription_status,
+        ard.last_dispensed_date as last_dispense_date,
+        ard.pills_dispensed as total_dispensed,
+        f.facility_name,
+        u.full_name as prescriber_name,
+        ar.regimen_id,
+        ard.regimen_drug_id
+      FROM art_regimens ar
+      INNER JOIN art_regimen_drugs ard ON ar.regimen_id = ard.regimen_id
+      INNER JOIN medications m ON ard.medication_id = m.medication_id
+      LEFT JOIN facilities f ON ar.facility_id = f.facility_id
+      LEFT JOIN users u ON ar.provider_id = u.user_id
+      WHERE ar.patient_id = ?
+        AND ar.status = 'active'
+        AND ard.pills_dispensed > 0
+        AND ard.last_dispensed_date IS NOT NULL
+      
+      ORDER BY last_dispense_date DESC, medication_name ASC
     `;
 
-    const [medications] = await db.query(query, [patientId]);
+    const [medications] = await db.query(query, [patientId, patientId]);
 
     // Enhance each medication with adherence data and calculated remaining pills
     const medicationsWithRefill = await Promise.all(medications.map(async (med) => {
@@ -855,7 +959,7 @@ router.get('/:patientId/medications', authenticateToken, async (req, res) => {
           nextRefill = lastDispense.toISOString().split('T')[0];
         }
 
-        // Get adherence data for this prescription
+        // Get adherence data for this prescription or ART regimen
         if (med.prescription_id) {
           const [adherenceData] = await db.query(
             `SELECT 
@@ -871,16 +975,48 @@ router.get('/:patientId/medications', authenticateToken, async (req, res) => {
           if (adherenceData.length > 0 && adherenceData[0].avg_adherence) {
             adherencePercentage = Math.round(adherenceData[0].avg_adherence);
           }
+        } else if (med.regimen_id) {
+          // For ART regimens, check missed_doses from art_regimen_drugs
+          const [artDrug] = await db.query(
+            `SELECT missed_doses, pills_per_day, pills_dispensed, pills_remaining
+             FROM art_regimen_drugs 
+             WHERE regimen_drug_id = ?`,
+            [med.regimen_drug_id]
+          );
+          if (artDrug.length > 0 && artDrug[0].pills_dispensed > 0) {
+            // Calculate adherence based on missed doses
+            const totalDosesExpected = daysSinceLastDispense * artDrug[0].pills_per_day;
+            const missedDoses = artDrug[0].missed_doses || 0;
+            const takenDoses = totalDosesExpected - missedDoses;
+            if (totalDosesExpected > 0) {
+              adherencePercentage = Math.round((takenDoses / totalDosesExpected) * 100);
+            }
+          }
         }
 
         // Estimate remaining pills based on:
         // - Total dispensed quantity
         // - Days since last dispense
-        // - Pills per day (estimated from frequency)
+        // - Pills per day (estimated from frequency or from ART regimen)
         // - Adherence percentage
-        const pillsPerDay = med.frequency?.toLowerCase().includes('twice') ? 2 :
-                           med.frequency?.toLowerCase().includes('three') ? 3 :
-                           med.frequency?.toLowerCase().includes('four') ? 4 : 1;
+        
+        // For ART regimens, get pills_per_day from art_regimen_drugs
+        let pillsPerDay = 1;
+        if (med.regimen_drug_id) {
+          // This is an ART regimen medication - get pills_per_day from art_regimen_drugs
+          const [artDrug] = await db.query(
+            'SELECT pills_per_day FROM art_regimen_drugs WHERE regimen_drug_id = ?',
+            [med.regimen_drug_id]
+          );
+          if (artDrug.length > 0) {
+            pillsPerDay = artDrug[0].pills_per_day || 1;
+          }
+        } else {
+          // Regular prescription - estimate from frequency
+          pillsPerDay = med.frequency?.toLowerCase().includes('twice') ? 2 :
+                       med.frequency?.toLowerCase().includes('three') ? 3 :
+                       med.frequency?.toLowerCase().includes('four') ? 4 : 1;
+        }
         
         const expectedConsumed = daysSinceLastDispense * pillsPerDay * (adherencePercentage / 100);
         estimatedRemainingPills = Math.max(0, Math.round(med.total_dispensed - expectedConsumed));

@@ -6,6 +6,12 @@ import { authenticateToken } from './auth.js';
 
 const router = express.Router();
 
+// Socket.IO instance (set by server.js)
+let io = null;
+export const setSocketIO = (socketIO) => {
+  io = socketIO;
+};
+
 // Get all inventory transactions
 router.get('/', authenticateToken, async (req, res) => {
   try {
@@ -236,6 +242,30 @@ router.post('/', authenticateToken, async (req, res) => {
       'UPDATE medication_inventory SET quantity_on_hand = ? WHERE inventory_id = ?',
       [quantity_after, inventory_id]
     );
+
+    // Emit real-time inventory transaction update
+    if (io) {
+      io.emit('inventoryTransactionCreated', {
+        transaction_id,
+        inventory_id,
+        transaction_type,
+        quantity_change,
+        quantity_before,
+        quantity_after,
+        facility_id,
+        timestamp: new Date().toISOString()
+      });
+
+      // Also emit inventory update for real-time stock refresh
+      io.emit('inventoryUpdated', {
+        inventory_id,
+        action: 'transaction',
+        transaction_type,
+        quantity_on_hand: quantity_after,
+        facility_id,
+        timestamp: new Date().toISOString()
+      });
+    }
 
     // Log audit entry
     if (userInfo) {

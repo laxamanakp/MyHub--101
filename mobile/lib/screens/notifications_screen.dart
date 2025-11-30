@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
+import '../services/socket_service.dart';
 import 'package:intl/intl.dart';
 import 'dart:convert';
 
@@ -19,11 +21,163 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
   Map<String, dynamic>? _selectedNotification;
   bool _showAppointmentModal = false;
   bool _showNotificationModal = false;
+  Map<String, dynamic>? _currentUser;
 
   @override
   void initState() {
     super.initState();
+    _loadUserData();
     _loadNotifications();
+    _initializeSocket();
+  }
+
+  @override
+  void dispose() {
+    // Clean up socket listeners
+    if (SocketService.socket != null) {
+      SocketService.socket!.off('appointmentRequestUpdated');
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadUserData() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final userStr = prefs.getString('user');
+      if (userStr != null) {
+        setState(() {
+          _currentUser = jsonDecode(userStr);
+        });
+      } else {
+        final result = await ApiService.getCurrentUser();
+        if (result['success'] == true && result['user'] != null) {
+          await prefs.setString('user', jsonEncode(result['user']));
+          setState(() {
+            _currentUser = result['user'];
+          });
+        }
+      }
+    } catch (e) {
+      // Error loading user data
+    }
+  }
+
+  Future<void> _initializeSocket() async {
+    try {
+      await SocketService.initialize();
+      
+      // Wait a bit for connection
+      await Future.delayed(Duration(milliseconds: 500));
+      
+      // Get user ID and join rooms
+      final prefs = await SharedPreferences.getInstance();
+      final userStr = prefs.getString('user');
+      if (userStr != null) {
+        final user = jsonDecode(userStr);
+        final userId = user['user_id']?.toString();
+        final patientId = user['patient_id']?.toString();
+        
+        if (userId != null) {
+          SocketService.joinUserRoom(userId);
+        }
+        if (patientId != null) {
+          SocketService.joinPatientRoom(patientId);
+        }
+      }
+
+      // Listen for new notifications
+      SocketService.onNotification((data) {
+        if (mounted) {
+          // Check if it's an appointment request approval/decline
+          if (data['type'] == 'appointment_request_approved' || 
+              data['type'] == 'appointment_request_declined') {
+            _showAppointmentStatusNotification(data);
+          }
+          // Reload notifications
+          _loadNotifications();
+        }
+      });
+
+      // Listen for appointment request updates
+      if (SocketService.socket != null) {
+        SocketService.socket!.on('appointmentRequestUpdated', (data) {
+          if (mounted) {
+            if (data['action'] == 'approved' || data['action'] == 'declined') {
+              _showAppointmentStatusNotification({
+                'type': data['action'] == 'approved' 
+                    ? 'appointment_request_approved' 
+                    : 'appointment_request_declined',
+                'request_id': data['request_id'],
+                'appointment_id': data['appointment_id'],
+                'decline_reason': data['decline_reason'],
+                'timestamp': DateTime.now().toIso8601String(),
+              });
+            }
+            _loadNotifications();
+          }
+        });
+
+        // Also listen for connection to rejoin room
+        SocketService.socket!.on('connect', (_) async {
+          final prefs = await SharedPreferences.getInstance();
+          final userStr = prefs.getString('user');
+          if (userStr != null) {
+            final user = jsonDecode(userStr);
+            final userId = user['user_id']?.toString();
+            final patientId = user['patient_id']?.toString();
+            
+            if (userId != null) {
+              SocketService.joinUserRoom(userId);
+            }
+            if (patientId != null) {
+              SocketService.joinPatientRoom(patientId);
+            }
+          }
+        });
+      }
+    } catch (e) {
+      // Error initializing socket
+    }
+  }
+
+  void _showAppointmentStatusNotification(Map<String, dynamic> data) {
+    if (!mounted) return;
+    
+    final isApproved = data['type'] == 'appointment_request_approved';
+    final message = isApproved
+        ? '✅ Your appointment request has been approved!'
+        : '❌ Your appointment request has been declined.';
+    
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            Icon(
+              isApproved ? Icons.check_circle : Icons.cancel,
+              color: Colors.white,
+              size: 24,
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                message,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        backgroundColor: isApproved ? Colors.green : Colors.red,
+        duration: Duration(seconds: 5),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadNotifications() async {
@@ -428,315 +582,422 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
     }
   }
 
+  Widget _buildNotificationCard({
+    required dynamic notification,
+    required bool isRead,
+    required String id,
+    required Map<String, dynamic>? formatted,
+    required bool requiresConfirmation,
+  }) {
+    return Container(
+      margin: EdgeInsets.only(bottom: 15),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.06),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: InkWell(
+        onTap: () => _handleNotificationClick(notification),
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    padding: EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: isRead ? Colors.grey[200] : Color(0xFFEFF6FF),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      Icons.notifications,
+                      size: 20,
+                      color: isRead ? Colors.grey[600] : Color(0xFFB82132),
+                    ),
+                  ),
+                  SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                formatted != null && formatted['formatted'] == true
+                                    ? (formatted['subject'] ?? '')
+                                    : notification['subject'] ?? notification['title'] ?? 'Notification',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.black87,
+                                ),
+                              ),
+                            ),
+                            if (!isRead)
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: Color(0xFF2563EB),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                          ],
+                        ),
+                        SizedBox(height: 8),
+                        if (formatted != null && formatted['formatted'] == true) ...[
+                          Text(
+                            formatted['greeting'] ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.black87,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            formatted['mainMessage'] ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.black87,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          if (formatted['details'] != null) ...[
+                            SizedBox(height: 12),
+                            Container(
+                              padding: EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.grey[50],
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.grey[200]!),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: (formatted['details'] as List).map<Widget>((detail) {
+                                  return Padding(
+                                    padding: EdgeInsets.only(bottom: 6),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          detail['icon'] ?? '',
+                                          style: TextStyle(fontSize: 16),
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          '${detail['label']}: ',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Text(
+                                            detail['value'] ?? '',
+                                            style: TextStyle(fontSize: 13),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                          ],
+                          if (formatted['notes'] != null) ...[
+                            SizedBox(height: 8),
+                            Text(
+                              'Notes: ${formatted['notes']}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ],
+                          if (formatted['declineReason'] != null) ...[
+                            SizedBox(height: 8),
+                            Text(
+                              'Reason: ${formatted['declineReason']}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.red[800],
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                          if (formatted['footer'] != null) ...[
+                            SizedBox(height: 8),
+                            Text(
+                              formatted['footer'] ?? '',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: Colors.grey[600],
+                              ),
+                            ),
+                          ],
+                          SizedBox(height: 4),
+                          Text(
+                            formatted['closing'] ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.black87,
+                            ),
+                          ),
+                        ] else ...[
+                          Text(
+                            notification['body'] ?? notification['message'] ?? '',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: Colors.grey[700],
+                              height: 1.4,
+                            ),
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    icon: Icon(Icons.close, size: 18, color: Colors.grey[400]),
+                    onPressed: () => _removeNotification(id),
+                    padding: EdgeInsets.zero,
+                    constraints: BoxConstraints(),
+                  ),
+                ],
+              ),
+              SizedBox(height: 12),
+              Row(
+                children: [
+                  if (requiresConfirmation)
+                    ElevatedButton.icon(
+                      onPressed: _processingAction == notification['appointment_id']
+                          ? null
+                          : () => _handleAppointmentConfirm(notification['appointment_id']),
+                      icon: Icon(Icons.check, size: 14),
+                      label: Text('Confirm Appointment'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.green,
+                        foregroundColor: Colors.white,
+                        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        textStyle: TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  if (requiresConfirmation) SizedBox(width: 8),
+                  TextButton(
+                    onPressed: () {
+                      final isCurrentlyRead = notification['read'] == true || notification['is_read'] == true;
+                      _markAsRead(id, !isCurrentlyRead);
+                    },
+                    child: Text(
+                      (notification['read'] == true || notification['is_read'] == true)
+                          ? 'Mark as Unread'
+                          : 'Mark as Read',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    style: TextButton.styleFrom(
+                      backgroundColor: (notification['read'] == true || notification['is_read'] == true)
+                          ? Colors.grey[600]
+                          : Color(0xFF2563EB),
+                      foregroundColor: Colors.white,
+                      padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    ),
+                  ),
+                  if (notification['appointment_id'] != null) ...[
+                    SizedBox(width: 8),
+                    TextButton(
+                      onPressed: () => _handleNotificationClick(notification),
+                      child: Text('View Details', style: TextStyle(fontSize: 11)),
+                      style: TextButton.styleFrom(
+                        backgroundColor: Color(0xFF2563EB),
+                        foregroundColor: Colors.white,
+                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              SizedBox(height: 8),
+              Text(
+                _formatDate(notification['timestamp'] ?? 
+                           notification['created_at'] ?? 
+                           notification['sent_at']),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: Colors.grey[500],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final unreadCount = _notifications.where((n) => 
       n['read'] != true && n['is_read'] != true
     ).length;
+    final userName = _currentUser?['full_name'] ?? _currentUser?['username'] ?? 'Patient';
 
     return Stack(
       children: [
         Scaffold(
-      appBar: AppBar(
-        title: Text('Notifications'),
-        backgroundColor: Color(0xFFB82132),
-        foregroundColor: Colors.white,
-        actions: [
-          if (unreadCount > 0)
-            TextButton(
-              onPressed: _markAllAsRead,
-              child: Text(
-                'Mark all read',
-                style: TextStyle(color: Colors.white),
-              ),
-            ),
-        ],
-      ),
-      body: _isLoading
-          ? Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _refreshNotifications,
-              child: _notifications.isEmpty
-                  ? Center(
+          body: CustomScrollView(
+            slivers: [
+              // Header
+              SliverAppBar(
+                expandedHeight: 180,
+                pinned: true,
+                flexibleSpace: FlexibleSpaceBar(
+                  background: Container(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFFB82132), Color(0xFFD2665A)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                    ),
+                    padding: EdgeInsets.only(top: 50, left: 20, right: 20, bottom: 20),
+                    child: SingleChildScrollView(
                       child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(Icons.notifications_none, size: 64, color: Colors.grey[400]),
-                          SizedBox(height: 16),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.notifications, color: Colors.white, size: 24),
+                                  SizedBox(width: 8),
+                                  Text(
+                                    'Notifications',
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (unreadCount > 0)
+                                TextButton(
+                                  onPressed: _markAllAsRead,
+                                  child: Text(
+                                    'Mark all read',
+                                    style: TextStyle(color: Colors.white, fontSize: 14),
+                                  ),
+                                ),
+                            ],
+                          ),
+                          SizedBox(height: 12),
                           Text(
-                            'No notifications',
+                            'Stay updated',
+                            style: TextStyle(color: Colors.white70, fontSize: 16),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            userName,
                             style: TextStyle(
-                              fontSize: 18,
-                              color: Colors.grey[600],
-                              fontWeight: FontWeight.w500,
+                              color: Colors.white,
+                              fontSize: 24,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
-                          SizedBox(height: 8),
+                          SizedBox(height: 4),
                           Text(
-                            'You\'re all caught up!',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.grey[500],
-                            ),
+                            unreadCount > 0 
+                                ? 'You have $unreadCount unread notification${unreadCount > 1 ? 's' : ''} 🔔'
+                                : 'You\'re all caught up! ✨',
+                            style: TextStyle(color: Colors.white70, fontSize: 11),
                           ),
                         ],
                       ),
-                    )
-                  : ListView.builder(
-                      itemCount: _notifications.length,
-                      itemBuilder: (context, index) {
-                        final notification = _notifications[index];
-                        final isRead = notification['read'] == true || notification['is_read'] == true;
-                        final id = notification['id'] ?? notification['message_id'] ?? notification['notification_id'];
-                        final formatted = _formatNotificationMessage(notification);
-                        final requiresConfirmation = notification['requires_confirmation'] == true &&
-                            notification['appointment_id'] != null &&
-                            notification['type']?.toString().contains('created') != true;
-                        
-                        return InkWell(
-                          onTap: () => _handleNotificationClick(notification),
-                          child: Container(
-                            padding: EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: isRead ? Colors.white : Color(0xFFEFF6FF),
-                              border: Border(
-                                bottom: BorderSide(
-                                  color: Colors.grey[200]!,
-                                  width: 1,
-                                ),
-                              ),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Icon(
-                                      Icons.calendar_today,
-                                      size: 20,
-                                      color: Color(0xFFB82132),
-                                    ),
-                                    SizedBox(width: 8),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Row(
-                                            children: [
-                                              Expanded(
-                                                child: Text(
-                                                  formatted != null && formatted['formatted'] == true
-                                                      ? (formatted['subject'] ?? '')
-                                                      : notification['subject'] ?? notification['title'] ?? 'Notification',
-                                                  style: TextStyle(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.bold,
-                                                    color: Colors.black87,
-                                                  ),
-                                                ),
-                                              ),
-                                              if (!isRead)
-                                                Container(
-                                                  width: 8,
-                                                  height: 8,
-                                                  decoration: BoxDecoration(
-                                                    color: Color(0xFF2563EB),
-                                                    shape: BoxShape.circle,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                          SizedBox(height: 8),
-                                          if (formatted != null && formatted['formatted'] == true) ...[
-                                            Text(
-                                              formatted['greeting'] ?? '',
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                color: Colors.black87,
-                                                fontWeight: FontWeight.w500,
-                                              ),
-                                            ),
-                                            SizedBox(height: 4),
-                                            Text(
-                                              formatted['mainMessage'] ?? '',
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                color: Colors.black87,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            if (formatted['details'] != null) ...[
-                                              SizedBox(height: 12),
-                                              Container(
-                                                padding: EdgeInsets.all(12),
-                                                decoration: BoxDecoration(
-                                                  color: Colors.grey[50],
-                                                  borderRadius: BorderRadius.circular(8),
-                                                  border: Border.all(color: Colors.grey[200]!),
-                                                ),
-                                                child: Column(
-                                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                                  children: (formatted['details'] as List).map<Widget>((detail) {
-                                                    return Padding(
-                                                      padding: EdgeInsets.only(bottom: 6),
-                                                      child: Row(
-                                                        children: [
-                                                          Text(
-                                                            detail['icon'] ?? '',
-                                                            style: TextStyle(fontSize: 16),
-                                                          ),
-                                                          SizedBox(width: 6),
-                                                          Text(
-                                                            '${detail['label']}: ',
-                                                            style: TextStyle(
-                                                              fontSize: 13,
-                                                              fontWeight: FontWeight.bold,
-                                                            ),
-                                                          ),
-                                                          Expanded(
-                                                            child: Text(
-                                                              detail['value'] ?? '',
-                                                              style: TextStyle(fontSize: 13),
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    );
-                                                  }).toList(),
-                                                ),
-                                              ),
-                                            ],
-                                            if (formatted['notes'] != null) ...[
-                                              SizedBox(height: 8),
-                                              Text(
-                                                'Notes: ${formatted['notes']}',
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: Colors.black87,
-                                                ),
-                                              ),
-                                            ],
-                                            if (formatted['declineReason'] != null) ...[
-                                              SizedBox(height: 8),
-                                              Text(
-                                                'Reason: ${formatted['declineReason']}',
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: Colors.red[800],
-                                                ),
-                                              ),
-                                            ],
-                                            if (formatted['footer'] != null) ...[
-                                              SizedBox(height: 8),
-                                              Text(
-                                                formatted['footer'] ?? '',
-                                                style: TextStyle(
-                                                  fontSize: 13,
-                                                  color: Colors.grey[600],
-                                                ),
-                                              ),
-                                            ],
-                                            SizedBox(height: 4),
-                                            Text(
-                                              formatted['closing'] ?? '',
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                fontWeight: FontWeight.w500,
-                                                color: Colors.black87,
-                                              ),
-                                            ),
-                                          ] else ...[
-                                            Text(
-                                              notification['body'] ?? notification['message'] ?? '',
-                                              style: TextStyle(
-                                                fontSize: 13,
-                                                color: Colors.grey[700],
-                                                height: 1.4,
-                                              ),
-                                              maxLines: 3,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: Icon(Icons.close, size: 18, color: Colors.grey[400]),
-                                      onPressed: () => _removeNotification(id),
-                                      padding: EdgeInsets.zero,
-                                      constraints: BoxConstraints(),
-                                    ),
-                                  ],
-                                ),
-                                SizedBox(height: 12),
-                                Row(
-                                  children: [
-                                    if (requiresConfirmation)
-                                      ElevatedButton.icon(
-                                        onPressed: _processingAction == notification['appointment_id']
-                                            ? null
-                                            : () => _handleAppointmentConfirm(notification['appointment_id']),
-                                        icon: Icon(Icons.check, size: 14),
-                                        label: Text('Confirm Appointment'),
-                                        style: ElevatedButton.styleFrom(
-                                          backgroundColor: Colors.green,
-                                          foregroundColor: Colors.white,
-                                          padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                                          textStyle: TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
+
+              // Content
+              SliverToBoxAdapter(
+                child: _isLoading
+                    ? Container(
+                        height: MediaQuery.of(context).size.height * 0.5,
+                        child: Center(child: CircularProgressIndicator()),
+                      )
+                    : RefreshIndicator(
+                        onRefresh: _refreshNotifications,
+                        child: _notifications.isEmpty
+                            ? Container(
+                                height: MediaQuery.of(context).size.height * 0.5,
+                                child: Center(
+                                  child: Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Icon(Icons.notifications_none, size: 64, color: Colors.grey[400]),
+                                      SizedBox(height: 16),
+                                      Text(
+                                        'No notifications',
+                                        style: TextStyle(
+                                          fontSize: 18,
+                                          color: Colors.grey[600],
+                                          fontWeight: FontWeight.w500,
                                         ),
                                       ),
-                                    if (requiresConfirmation) SizedBox(width: 8),
-                                    TextButton(
-                                      onPressed: () {
-                                        final isCurrentlyRead = notification['read'] == true || notification['is_read'] == true;
-                                        _markAsRead(id, !isCurrentlyRead);
-                                      },
-                                      child: Text(
-                                        (notification['read'] == true || notification['is_read'] == true)
-                                            ? 'Mark as Unread'
-                                            : 'Mark as Read',
-                                        style: TextStyle(fontSize: 11),
-                                      ),
-                                      style: TextButton.styleFrom(
-                                        backgroundColor: (notification['read'] == true || notification['is_read'] == true)
-                                            ? Colors.grey[600]
-                                            : Color(0xFF2563EB),
-                                        foregroundColor: Colors.white,
-                                        padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      ),
-                                    ),
-                                    if (notification['appointment_id'] != null) ...[
-                                      SizedBox(width: 8),
-                                      TextButton(
-                                        onPressed: () => _handleNotificationClick(notification),
-                                        child: Text('View Details', style: TextStyle(fontSize: 11)),
-                                        style: TextButton.styleFrom(
-                                          backgroundColor: Color(0xFF2563EB),
-                                          foregroundColor: Colors.white,
-                                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                      SizedBox(height: 8),
+                                      Text(
+                                        'You\'re all caught up!',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          color: Colors.grey[500],
                                         ),
                                       ),
                                     ],
-                                  ],
-                                ),
-                                SizedBox(height: 8),
-                                Text(
-                                  _formatDate(notification['timestamp'] ?? 
-                                             notification['created_at'] ?? 
-                                             notification['sent_at']),
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: Colors.grey[500],
                                   ),
                                 ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
-                    ),
-            ),
+                              )
+                            : Padding(
+                                padding: EdgeInsets.all(20),
+                                child: Column(
+                                  children: [
+                                    ...List.generate(_notifications.length, (index) {
+                                      final notification = _notifications[index];
+                                      final isRead = notification['read'] == true || notification['is_read'] == true;
+                                      final id = notification['id'] ?? notification['message_id'] ?? notification['notification_id'];
+                                      final formatted = _formatNotificationMessage(notification);
+                                      final requiresConfirmation = notification['requires_confirmation'] == true &&
+                                          notification['appointment_id'] != null &&
+                                          notification['type']?.toString().contains('created') != true;
+                                      
+                                      return _buildNotificationCard(
+                                        notification: notification,
+                                        isRead: isRead,
+                                        id: id,
+                                        formatted: formatted,
+                                        requiresConfirmation: requiresConfirmation,
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ),
+                      ),
+              ),
+            ],
+          ),
         ),
         // Appointment Details Modal
         if (_showAppointmentModal && _selectedAppointment != null)

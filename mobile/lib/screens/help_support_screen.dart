@@ -29,13 +29,13 @@ class HelpSupportScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.grey[100],
+      backgroundColor: Colors.white,
       appBar: AppBar(
         title: Text(
           'Help & Support',
           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 20),
         ),
-        backgroundColor: Color(0xFF9C27B0),
+        backgroundColor: Color(0xFFD84040),
         elevation: 0,
         centerTitle: true,
       ),
@@ -49,15 +49,12 @@ class HelpSupportScreen extends StatelessWidget {
               width: double.infinity,
               padding: EdgeInsets.all(24),
               decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [Color(0xFF9C27B0), Color(0xFF7B1FA2)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
+                color: Colors.white,
                 borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Color(0xFFD84040).withOpacity(0.2)),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.1),
+                    color: Colors.black.withOpacity(0.05),
                     blurRadius: 10,
                     offset: Offset(0, 5),
                   ),
@@ -65,14 +62,21 @@ class HelpSupportScreen extends StatelessWidget {
               ),
               child: Column(
                 children: [
-                  Icon(Icons.help_outline, size: 48, color: Colors.white),
-                  SizedBox(height: 12),
+                  Container(
+                    padding: EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Color(0xFFD84040).withOpacity(0.1),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(Icons.help_outline, size: 48, color: Color(0xFFD84040)),
+                  ),
+                  SizedBox(height: 16),
                   Text(
                     'We\'re Here to Help',
                     style: TextStyle(
                       fontSize: 24,
                       fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                      color: Color(0xFFA31D1D),
                     ),
                   ),
                   SizedBox(height: 8),
@@ -80,7 +84,7 @@ class HelpSupportScreen extends StatelessWidget {
                     'Get assistance with your account, appointments, or any questions you may have.',
                     style: TextStyle(
                       fontSize: 14,
-                      color: Colors.white.withOpacity(0.9),
+                      color: Colors.grey[700],
                     ),
                     textAlign: TextAlign.center,
                   ),
@@ -179,14 +183,14 @@ class HelpSupportScreen extends StatelessWidget {
       children: [
         Row(
           children: [
-            Icon(icon, color: Color(0xFF9C27B0), size: 24),
+            Icon(icon, color: Color(0xFFD84040), size: 24),
             SizedBox(width: 8),
             Text(
               title,
               style: TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.bold,
-                color: Colors.grey[800],
+                color: Color(0xFFA31D1D),
               ),
             ),
           ],

@@ -16,6 +16,22 @@ const InventoryAlerts = ({ socket }) => {
     fetchAlerts();
   }, [filters]);
 
+  // Real-time updates via Socket.IO
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleAlertGenerated = (data) => {
+      console.log('🔔 New inventory alert generated:', data);
+      fetchAlerts(); // Refresh alerts list
+    };
+
+    socket.on('inventoryAlertGenerated', handleAlertGenerated);
+
+    return () => {
+      socket.off('inventoryAlertGenerated', handleAlertGenerated);
+    };
+  }, [socket]);
+
   const fetchAlerts = async () => {
     try {
       setLoading(true);

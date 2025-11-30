@@ -1020,6 +1020,7 @@ const RegimenModal = ({
           justifyContent: 'center',
           alignItems: 'center',
           zIndex: 1000,
+          paddingTop: '80px',
         }}
       >
         <div
@@ -1029,7 +1030,7 @@ const RegimenModal = ({
             borderRadius: '8px',
             width: '90%',
             maxWidth: '600px',
-            maxHeight: 'calc(100vh - 104px)',
+            maxHeight: 'calc(100vh - 180px)',
             overflow: 'auto',
             boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
           }}
@@ -1372,6 +1373,7 @@ const RegimenModal = ({
           justifyContent: 'center',
           alignItems: 'center',
           zIndex: 1000,
+          paddingTop: '80px',
         }}
       >
         <div
@@ -1540,6 +1542,7 @@ const RegimenModal = ({
         justifyContent: 'center',
         alignItems: 'center',
         zIndex: 1000,
+        paddingTop: '80px',
       }}
     >
       <div
@@ -1549,7 +1552,7 @@ const RegimenModal = ({
           borderRadius: '8px',
           width: '90%',
           maxWidth: '600px',
-          maxHeight: 'calc(100vh - 104px)',
+          maxHeight: 'calc(100vh - 180px)',
           overflow: 'auto',
           boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
         }}
@@ -1918,6 +1921,7 @@ const DispensePillsModal = ({ regimen, onClose, onDispense }) => {
         justifyContent: 'center',
         alignItems: 'center',
         zIndex: 1000,
+        paddingTop: '80px',
       }}
     >
       <div
@@ -2090,6 +2094,7 @@ const MissedDoseModal = ({ regimen, onClose, onRecord }) => {
         justifyContent: 'center',
         alignItems: 'center',
         zIndex: 1000,
+        paddingTop: '80px',
       }}
     >
       <div
@@ -2288,6 +2293,7 @@ const HistoryModal = ({ history, onClose }) => {
         justifyContent: 'center',
         alignItems: 'center',
         zIndex: 1000,
+        paddingTop: '80px',
       }}
     >
       <div
@@ -2297,7 +2303,7 @@ const HistoryModal = ({ history, onClose }) => {
           borderRadius: '8px',
           width: '90%',
           maxWidth: '700px',
-          maxHeight: 'calc(100vh - 104px)',
+          maxHeight: 'calc(100vh - 180px)',
           overflow: 'auto',
           boxShadow: '0 4px 20px rgba(0,0,0,0.15)',
         }}

@@ -8,6 +8,21 @@ import { v4 as uuidv4 } from 'uuid';
 
 const router = express.Router();
 
+// Helper functions to map database status to user-facing status
+// Database uses: 'pending', 'approved', 'rejected', 'flagged'
+// User-facing: 'pending', 'posted', 'decline', 'flagged'
+const mapStatusToUser = (dbStatus) => {
+  if (dbStatus === 'approved') return 'posted';
+  if (dbStatus === 'rejected') return 'decline';
+  return dbStatus || 'pending';
+};
+
+const mapStatusToDb = (userStatus) => {
+  if (userStatus === 'posted') return 'approved';
+  if (userStatus === 'decline') return 'rejected';
+  return userStatus || 'pending';
+};
+
 // Helper function to get patient_id from user
 async function getPatientId(userId, email) {
   try {
@@ -62,8 +77,11 @@ router.get('/categories', async (req, res) => {
 // GET /api/forum/posts - Get all forum posts (with filters)
 router.get('/posts', async (req, res) => {
   try {
-    const { category_id, status = 'approved', limit = 50, offset = 0 } = req.query;
+    const { category_id, status = 'posted', limit = 50, offset = 0 } = req.query;
     console.log('[API] GET /api/forum/posts - Fetching posts', { category_id, status, limit, offset });
+    
+    // Map user-facing status to database status
+    const dbStatus = status === 'posted' ? 'approved' : (status === 'decline' ? 'rejected' : status);
     
     let query = `
       SELECT 
@@ -88,7 +106,7 @@ router.get('/posts', async (req, res) => {
         END as author_name,
         CASE 
           WHEN p.is_anonymous = true THEN NULL
-          ELSE u.profile_image
+          ELSE NULL
         END as author_image
       FROM forum_posts p
       INNER JOIN forum_categories c ON p.category_id = c.category_id
@@ -97,7 +115,7 @@ router.get('/posts', async (req, res) => {
       WHERE p.status = ?
     `;
     
-    const params = [status];
+    const params = [dbStatus];
     
     if (category_id) {
       query += ' AND p.category_id = ?';
@@ -167,7 +185,7 @@ router.get('/posts/:postId', authenticateToken, async (req, res) => {
         END as author_name,
         CASE 
           WHEN p.is_anonymous = true THEN NULL
-          ELSE u.profile_image
+          ELSE NULL
         END as author_image
       FROM forum_posts p
       INNER JOIN forum_categories c ON p.category_id = c.category_id
@@ -200,7 +218,7 @@ router.get('/posts/:postId', authenticateToken, async (req, res) => {
         END as author_name,
         CASE 
           WHEN r.is_anonymous = true THEN NULL
-          ELSE u.profile_image
+          ELSE NULL
         END as author_image
       FROM forum_replies r
       LEFT JOIN patients pat ON r.patient_id = pat.patient_id
@@ -235,7 +253,7 @@ router.post('/posts',
   authenticateToken,
   [
     body('title').trim().isLength({ min: 3, max: 200 }).withMessage('Title must be 3-200 characters'),
-    body('content').trim().isLength({ min: 10, max: 5000 }).withMessage('Content must be 10-5000 characters'),
+    body('content').trim().isLength({ min: 3, max: 5000 }).withMessage('Content must be at least 3 characters'),
     body('category_id').notEmpty().withMessage('Category is required'),
     body('is_anonymous').optional().isBoolean(),
   ],
@@ -331,28 +349,23 @@ router.post('/posts',
 // POST /api/forum/posts/:postId/replies - Create a reply to a post
 router.post('/posts/:postId/replies', 
   authenticateToken,
-  [
-    body('content').trim().isLength({ min: 1, max: 2000 }).withMessage('Content must be 1-2000 characters'),
-    body('is_anonymous').optional().isBoolean(),
-  ],
   async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      console.log('[API] Validation errors:', errors.array());
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
-    }
-
     try {
       const { postId } = req.params;
-      const { content, is_anonymous = true } = req.body;
+      const { is_anonymous = true } = req.body;
+      const content = (req.body.content || '').trim();
+      
+      // Minimal validation - just check content exists
+      if (!content || content.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Comment cannot be empty'
+        });
+      }
       const userId = req.user.user_id;
       const userEmail = req.user.email;
       
-      // Verify post exists and is not locked
+      // Verify post exists and is approved (status = 'approved' in DB, shown as 'posted' to users)
       const [postCheck] = await db.query(`
         SELECT post_id, is_locked, status FROM forum_posts 
         WHERE post_id = ? AND status = 'approved'
@@ -385,12 +398,12 @@ router.post('/posts/:postId/replies',
       
       const replyId = uuidv4();
       
-      // Create the reply
+      // Create the reply with status 'approved' so it's visible immediately (like Facebook comments)
       await db.query(`
         INSERT INTO forum_replies (
           reply_id, post_id, patient_id, content, is_anonymous, status, created_at
         )
-        VALUES (?, ?, ?, ?, ?, 'pending', NOW())
+        VALUES (?, ?, ?, ?, ?, 'approved', NOW())
       `, [replyId, postId, patientId, content, is_anonymous]);
       
       // Update reply count
@@ -439,29 +452,29 @@ router.post('/posts/:postId/replies',
 
 // Legacy endpoint: GET /api/forum/threads (for backward compatibility)
 // Maps to posts endpoint
-router.get('/threads', async (req, res) => {
+router.get('/threads', authenticateToken, async (req, res) => {
   try {
-    console.log('[API] GET /api/forum/threads - Redirecting to posts');
+    console.log('[API] GET /api/forum/threads - Fetching threads');
     const { category, status, limit = 50, offset = 0 } = req.query;
     
-    // First, check if the new forum tables exist
+    // First, check if the forum_posts table exists
     try {
       const [tableCheck] = await db.query(`
         SELECT COUNT(*) as count FROM information_schema.tables 
         WHERE table_schema = DATABASE() 
-        AND table_name IN ('forum_categories', 'forum_posts')
+        AND table_name = 'forum_posts'
       `);
       
-      if (tableCheck[0].count < 2) {
-        console.error('[API] Forum tables do not exist. Please run the migration.');
-        return res.status(500).json({
-          success: false,
-          message: 'Forum tables not found. Please run the migration: backend/migrations/create_forum_tables.sql',
-          error: 'Tables missing'
+      if (tableCheck[0].count === 0) {
+        console.log('[API] Forum posts table does not exist. Returning empty array.');
+        return res.json({
+          success: true,
+          threads: []
         });
       }
     } catch (checkError) {
       console.error('[API] Error checking tables:', checkError.message);
+      // Continue anyway - the query will fail gracefully if table doesn't exist
     }
     
     // Default to showing both approved and pending posts (for development/testing)
@@ -484,14 +497,22 @@ router.get('/threads', async (req, res) => {
     
     // Build query similar to posts endpoint
     // Show both approved and pending by default, or use specified status
-    const statusParams = status ? [status] : ['approved', 'pending'];
-    const statusWhere = status ? 'p.status = ?' : 'p.status IN (?, ?)';
+    // Map user-facing status to database status
+    const dbStatus = status ? (status === 'posted' ? 'approved' : (status === 'decline' ? 'rejected' : status)) : null;
+    const statusParams = dbStatus ? [dbStatus] : ['approved', 'pending'];
+    const statusWhere = dbStatus ? 'p.status = ?' : 'p.status IN (?, ?)';
     
     // Check which columns exist to handle both old and new table structures
     let hasCategoryId = false;
     let hasPatientId = false;
     let hasTitle = false;
     let hasStatus = false;
+    let hasReplyCount = false;
+    let hasViewCount = false;
+    let hasIsPinned = false;
+    let hasIsLocked = false;
+    let hasIsAnonymous = false;
+    let hasAuthorId = false;
     
     try {
       const [columns] = await db.query(`
@@ -506,10 +527,22 @@ router.get('/threads', async (req, res) => {
       hasPatientId = columnNames.includes('patient_id');
       hasTitle = columnNames.includes('title');
       hasStatus = columnNames.includes('status');
+      hasReplyCount = columnNames.includes('reply_count');
+      hasViewCount = columnNames.includes('view_count');
+      hasIsPinned = columnNames.includes('is_pinned');
+      hasIsLocked = columnNames.includes('is_locked');
+      hasIsAnonymous = columnNames.includes('is_anonymous');
+      hasAuthorId = columnNames.includes('author_id');
       
-      console.log('[API] Forum columns detected:', { hasCategoryId, hasPatientId, hasTitle, hasStatus });
+      console.log('[API] Forum columns detected:', { 
+        hasCategoryId, hasPatientId, hasTitle, hasStatus, 
+        hasReplyCount, hasViewCount, hasIsPinned, hasIsLocked, 
+        hasIsAnonymous, hasAuthorId 
+      });
     } catch (colErr) {
       console.error('[API] Error checking columns:', colErr.message);
+      // If we can't check columns, assume old structure
+      hasAuthorId = true;
     }
     
     // Build query based on available columns
@@ -519,12 +552,12 @@ router.get('/threads', async (req, res) => {
         p.post_id,
         ${hasTitle ? 'COALESCE(p.title, "")' : '""'} as title,
         COALESCE(p.content, '') as description,
-        COALESCE(p.reply_count, 0) as post_count,
-        COALESCE(p.view_count, 0) as views,
-        COALESCE(p.is_pinned, 0) as is_pinned,
-        COALESCE(p.is_locked, 0) as is_locked,
+        ${hasReplyCount ? 'COALESCE(p.reply_count, 0)' : '0'} as post_count,
+        ${hasViewCount ? 'COALESCE(p.view_count, 0)' : '0'} as views,
+        ${hasIsPinned ? 'COALESCE(p.is_pinned, 0)' : '0'} as is_pinned,
+        ${hasIsLocked ? 'COALESCE(p.is_locked, 0)' : '0'} as is_locked,
         ${hasStatus ? 'COALESCE(p.status, "approved")' : '"approved"'} as status,
-        COALESCE(p.is_anonymous, 1) as is_anonymous,
+        ${hasIsAnonymous ? 'COALESCE(p.is_anonymous, 1)' : '1'} as is_anonymous,
         ${hasPatientId ? 'p.patient_id' : 'NULL as patient_id'},
         p.created_at,
         COALESCE(p.updated_at, p.created_at) as last_post_at`;
@@ -541,7 +574,7 @@ router.get('/threads', async (req, res) => {
     }
     
     // Add author info
-    if (hasPatientId) {
+    if (hasPatientId && hasIsAnonymous) {
       query += `,
         CASE 
           WHEN COALESCE(p.is_anonymous, 1) = 1 THEN 'Anonymous User'
@@ -551,7 +584,7 @@ router.get('/threads', async (req, res) => {
         CASE 
           WHEN COALESCE(p.is_anonymous, 1) = 1 THEN NULL
           WHEN p.patient_id IS NULL THEN NULL
-          ELSE u.profile_image
+          ELSE NULL
         END as profile_image,
         CASE 
           WHEN COALESCE(p.is_anonymous, 1) = 1 THEN 'Anonymous User'
@@ -559,13 +592,20 @@ router.get('/threads', async (req, res) => {
           ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username, 'Anonymous User')
         END as full_name,
         pat.created_by as author_id`;
-    } else {
+    } else if (hasAuthorId) {
       // Use old structure with author_id
       query += `,
         COALESCE(u.full_name, u.username, 'Anonymous User') as username,
-        u.profile_image,
+        NULL as profile_image,
         COALESCE(u.full_name, u.username, 'Anonymous User') as full_name,
         p.author_id`;
+    } else {
+      // Fallback if neither structure is available
+      query += `,
+        'Anonymous User' as username,
+        NULL as profile_image,
+        'Anonymous User' as full_name,
+        NULL as author_id`;
     }
     
     query += `
@@ -576,13 +616,14 @@ router.get('/threads', async (req, res) => {
       query += ` LEFT JOIN forum_categories c ON p.category_id = c.category_id`;
     }
     
-    if (hasPatientId) {
+    if (hasPatientId && hasIsAnonymous) {
       query += ` LEFT JOIN patients pat ON p.patient_id = pat.patient_id
         LEFT JOIN users u ON pat.created_by = u.user_id`;
-    } else {
+    } else if (hasAuthorId) {
       // Old structure: join directly to users via author_id
       query += ` LEFT JOIN users u ON p.author_id = u.user_id`;
     }
+    // If neither structure exists, don't add any joins
     
     query += ` WHERE 1=1`;
     
@@ -602,13 +643,44 @@ router.get('/threads', async (req, res) => {
       `);
       
       if (colCheck[0].exists_col > 0) {
-        // Status column exists, use it
-        query += ' AND COALESCE(p.status, "approved") IN (';
-        statusParams.forEach((_, idx) => {
-          query += idx > 0 ? ', ?' : '?';
-          params.push(statusParams[idx]);
+        // Status column exists, check if user is admin
+        // Check if user is admin - verify role from database
+        let userRole = req.user?.role;
+        if (!userRole && req.user?.user_id) {
+          try {
+            const [userCheck] = await db.query('SELECT role FROM users WHERE user_id = ?', [req.user.user_id]);
+            if (userCheck.length > 0) {
+              userRole = userCheck[0].role;
+            }
+          } catch (err) {
+            console.error('[API] Error checking user role:', err);
+          }
+        }
+        
+        const isUserAdmin = userRole === 'admin' || userRole === 'super_admin';
+        console.log('[API] User role check:', { 
+          user_id: req.user?.user_id, 
+          role: userRole, 
+          isUserAdmin 
         });
-        query += ')';
+        
+        if (isUserAdmin) {
+          // Admins see ALL posts (pending, approved, rejected) for moderation
+          if (status) {
+            // If specific status requested, filter by it (map 'posted' to 'approved')
+            const dbStatus = status === 'posted' ? 'approved' : (status === 'decline' ? 'rejected' : status);
+            query += ' AND COALESCE(p.status, "pending") = ?';
+            params.push(dbStatus);
+          } else {
+            // Show ALL statuses for admins - no filter
+            console.log('[API] Admin user - showing ALL posts (pending, approved, rejected)');
+          }
+        } else {
+          // Non-admins only see approved posts (visible on forum)
+          query += ' AND COALESCE(p.status, "approved") = ?';
+          params.push('approved');
+          console.log('[API] Non-admin user - showing only approved posts');
+        }
       } else {
         // Status column doesn't exist, get all posts (they're all "approved" by default)
         console.log('[API] Status column not found, returning all posts');
@@ -624,21 +696,101 @@ router.get('/threads', async (req, res) => {
     }
     
     // Order by is_pinned if it exists, otherwise just by created_at
-    query += ' ORDER BY COALESCE(p.is_pinned, 0) DESC, p.created_at DESC LIMIT ? OFFSET ?';
+    if (hasIsPinned) {
+      query += ' ORDER BY COALESCE(p.is_pinned, 0) DESC, p.created_at DESC LIMIT ? OFFSET ?';
+    } else {
+      query += ' ORDER BY p.created_at DESC LIMIT ? OFFSET ?';
+    }
     params.push(parseInt(limit), parseInt(offset));
     
     console.log('[API] Executing query:', query.substring(0, 200) + '...');
     console.log('[API] Query params:', params);
     
-    const [threads] = await db.query(query, params);
+    let threads = [];
+    try {
+      [threads] = await db.query(query, params);
+      console.log(`[API] Found ${threads.length} threads`);
+    } catch (queryError) {
+      console.error('[API] Query execution error:', queryError.message);
+      console.error('[API] Query:', query);
+      
+      // If query fails, try a simpler fallback query
+      try {
+        console.log('[API] Attempting fallback query...');
+        const fallbackQuery = `
+          SELECT 
+            p.post_id as topic_id,
+            p.post_id,
+            '' as title,
+            COALESCE(p.content, '') as description,
+            p.created_at,
+            COALESCE(p.updated_at, p.created_at) as last_post_at,
+            'general' as category,
+            'General' as category_name,
+            'Anonymous User' as username,
+            NULL as profile_image,
+            'Anonymous User' as full_name,
+            0 as post_count,
+            0 as views,
+            0 as total_reactions,
+            0 as is_pinned,
+            0 as is_locked,
+            'approved' as status,
+            1 as is_anonymous
+          FROM forum_posts p
+          ORDER BY p.created_at DESC
+          LIMIT ? OFFSET ?
+        `;
+        [threads] = await db.query(fallbackQuery, [parseInt(limit), parseInt(offset)]);
+        console.log(`[API] Fallback query found ${threads.length} threads`);
+      } catch (fallbackError) {
+        console.error('[API] Fallback query also failed:', fallbackError.message);
+        // Return empty array instead of error
+        threads = [];
+      }
+    }
     
-    console.log(`[API] Found ${threads.length} threads`);
+    // Get reaction counts for each thread if needed
+    const threadIds = threads.map(t => t.post_id || t.topic_id).filter(Boolean);
+    let reactionCounts = {};
     
-    // Format as threads (for backward compatibility)
-    const formattedThreads = threads.map(thread => ({
-      ...thread,
-      tags: [] // Empty tags for now
-    }));
+    if (threadIds.length > 0) {
+      try {
+        const [reactions] = await db.query(`
+          SELECT post_id, COUNT(*) as count
+          FROM forum_reactions
+          WHERE post_id IN (?)
+          GROUP BY post_id
+        `, [threadIds]);
+        
+        reactions.forEach(r => {
+          reactionCounts[r.post_id] = r.count;
+        });
+      } catch (reactionErr) {
+        console.log('[API] Could not fetch reaction counts:', reactionErr.message);
+        // Continue without reaction counts
+      }
+    }
+    
+    // Format as threads (for backward compatibility) and map status
+    // For admins, keep 'pending' as 'pending', only map 'approved' -> 'posted' and 'rejected' -> 'decline'
+    // For non-admins, they only see 'approved' which maps to 'posted'
+    const formattedThreads = threads.map(thread => {
+      let mappedStatus = thread.status;
+      if (thread.status === 'approved') {
+        mappedStatus = 'posted';
+      } else if (thread.status === 'rejected') {
+        mappedStatus = 'decline';
+      }
+      // Keep 'pending' as 'pending' for admins
+      
+      return {
+        ...thread,
+        status: mappedStatus,
+        tags: thread.tags || [], // Empty tags for now
+        total_reactions: reactionCounts[thread.post_id || thread.topic_id] || 0
+      };
+    });
     
     res.json({
       success: true,
@@ -657,45 +809,120 @@ router.get('/threads', async (req, res) => {
 });
 
 // Legacy endpoint: GET /api/forum/threads/:threadId (for backward compatibility)
+// Aligned with Module 12 structure
 router.get('/threads/:threadId', authenticateToken, async (req, res) => {
   try {
     const { threadId } = req.params;
-    console.log(`[API] GET /api/forum/threads/${threadId} - Fetching thread details (legacy)`);
+    console.log(`[API] GET /api/forum/threads/${threadId} - Fetching thread details`);
     
-    // Get post details (using postId as threadId)
-    const [postDetails] = await db.query(`
+    // Check if user is admin - verify role from database
+    let userRole = req.user?.role;
+    if (!userRole && req.user?.user_id) {
+      try {
+        const [userCheck] = await db.query('SELECT role FROM users WHERE user_id = ?', [req.user.user_id]);
+        if (userCheck.length > 0) {
+          userRole = userCheck[0].role;
+        }
+      } catch (err) {
+        console.error('[API] Error checking user role:', err);
+      }
+    }
+    
+    const isUserAdmin = userRole === 'admin' || userRole === 'super_admin';
+    console.log('[API] Thread details - User role check:', { 
+      user_id: req.user?.user_id, 
+      role: userRole, 
+      isUserAdmin 
+    });
+    
+    // Simplified query aligned with Module 12 - try direct query first
+    let query = `
       SELECT 
         p.post_id,
-        p.title,
-        p.content,
-        p.is_anonymous,
-        p.reply_count,
-        p.view_count,
-        p.is_pinned,
-        p.is_locked,
-        p.status,
+        COALESCE(p.title, '') as title,
+        COALESCE(p.content, '') as content,
+        COALESCE(p.is_anonymous, 1) as is_anonymous,
+        COALESCE(p.reply_count, 0) as reply_count,
+        COALESCE(p.view_count, 0) as view_count,
+        COALESCE(p.is_pinned, 0) as is_pinned,
+        COALESCE(p.is_locked, 0) as is_locked,
+        COALESCE(p.status, 'pending') as status,
         p.patient_id,
         p.created_at,
-        p.updated_at,
-        c.category_id,
-        c.category_name,
-        c.category_code,
-        c.icon as category_icon,
+        COALESCE(p.updated_at, p.created_at) as updated_at,
+        COALESCE(c.category_code, 'general') as category_code,
+        COALESCE(c.category_name, 'General') as category_name,
+        COALESCE(c.icon, '💬') as category_icon,
         CASE 
-          WHEN p.is_anonymous = true THEN 'Anonymous User'
-          ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username)
-        END as author_name,
+          WHEN COALESCE(p.is_anonymous, 1) = 1 THEN 'Anonymous User'
+          WHEN p.patient_id IS NULL THEN 'Anonymous User'
+          ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username, 'Anonymous User')
+        END as username,
         CASE 
-          WHEN p.is_anonymous = true THEN NULL
-          ELSE u.profile_image
-        END as author_image,
+          WHEN COALESCE(p.is_anonymous, 1) = 1 THEN 'Anonymous User'
+          WHEN p.patient_id IS NULL THEN 'Anonymous User'
+          ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username, 'Anonymous User')
+        END as full_name,
+        CASE 
+          WHEN COALESCE(p.is_anonymous, 1) = 1 THEN NULL
+          WHEN p.patient_id IS NULL THEN NULL
+          ELSE NULL
+        END as profile_image,
         pat.created_by as author_id
       FROM forum_posts p
-      INNER JOIN forum_categories c ON p.category_id = c.category_id
+      LEFT JOIN forum_categories c ON p.category_id = c.category_id
       LEFT JOIN patients pat ON p.patient_id = pat.patient_id
       LEFT JOIN users u ON pat.created_by = u.user_id
-      WHERE p.post_id = ? AND p.status = 'approved'
-    `, [threadId]);
+      WHERE p.post_id = ?
+    `;
+    
+    // Add status filter - Only 'approved' status (mapped to 'posted') appears on forum for non-admins
+    // Admins see all statuses (pending, approved/rejected) for moderation
+    if (!isUserAdmin) {
+      query += ` AND COALESCE(p.status, 'approved') = 'approved'`;
+    }
+    
+    console.log('[API] Executing thread query for:', threadId);
+    
+    let postDetails = [];
+    try {
+      [postDetails] = await db.query(query, [threadId]);
+    } catch (queryError) {
+      console.error('[API] Query execution error:', queryError.message);
+      console.error('[API] Full query:', query);
+      
+      // Try fallback without joins
+      try {
+        console.log('[API] Attempting fallback query without joins...');
+        const fallbackQuery = `
+          SELECT 
+            p.post_id,
+            COALESCE(p.content, '') as content,
+            p.created_at,
+            COALESCE(p.updated_at, p.created_at) as updated_at,
+            'general' as category_code,
+            'General' as category_name,
+            'Anonymous User' as username,
+            'Anonymous User' as full_name,
+            NULL as profile_image,
+            0 as reply_count,
+            0 as view_count,
+            0 as is_pinned,
+            0 as is_locked,
+            'approved' as status,
+            1 as is_anonymous,
+            NULL as author_id
+          FROM forum_posts p
+          WHERE p.post_id = ?
+          LIMIT 1
+        `;
+        [postDetails] = await db.query(fallbackQuery, [threadId]);
+        console.log('[API] Fallback query succeeded');
+      } catch (fallbackError) {
+        console.error('[API] Fallback query also failed:', fallbackError.message);
+        throw queryError; // Throw original error
+      }
+    }
     
     if (postDetails.length === 0) {
       return res.status(404).json({
@@ -706,95 +933,333 @@ router.get('/threads/:threadId', authenticateToken, async (req, res) => {
     
     const post = postDetails[0];
     
-    // Get replies
-    const [replies] = await db.query(`
-      SELECT 
-        r.reply_id,
-        r.content,
-        r.is_anonymous,
-        r.status,
-        r.created_at,
-        CASE 
-          WHEN r.is_anonymous = true THEN 'Anonymous User'
-          ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username)
-        END as author_name,
-        CASE 
-          WHEN r.is_anonymous = true THEN NULL
-          ELSE u.profile_image
-        END as author_image
-      FROM forum_replies r
-      LEFT JOIN patients pat ON r.patient_id = pat.patient_id
-      LEFT JOIN users u ON pat.created_by = u.user_id
-      WHERE r.post_id = ? AND r.status = 'approved'
-      ORDER BY r.created_at ASC
-    `, [threadId]);
+    // Get replies - check if forum_replies table exists and has required columns
+    let replies = [];
+    try {
+      const [replyColumns] = await db.query(`
+        SELECT COLUMN_NAME 
+        FROM information_schema.COLUMNS 
+        WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'forum_replies'
+      `);
+      
+      const replyColumnNames = replyColumns.map(col => col.COLUMN_NAME);
+      const hasReplyPatientId = replyColumnNames.includes('patient_id');
+      const hasReplyIsAnonymous = replyColumnNames.includes('is_anonymous');
+      const hasReplyStatus = replyColumnNames.includes('status');
+      
+      let replyQuery = `
+        SELECT 
+          r.reply_id,
+          r.content,
+          ${hasReplyIsAnonymous ? 'COALESCE(r.is_anonymous, 1)' : '1'} as is_anonymous,
+          ${hasReplyStatus ? 'COALESCE(r.status, "approved")' : '"approved"'} as status,
+          r.created_at`;
+      
+      if (hasReplyPatientId && hasReplyIsAnonymous) {
+        replyQuery += `,
+          CASE 
+            WHEN COALESCE(r.is_anonymous, 1) = 1 THEN 'Anonymous User'
+            WHEN r.patient_id IS NULL THEN 'Anonymous User'
+            ELSE COALESCE(CONCAT(pat.first_name, ' ', pat.last_name), u.full_name, u.username, 'Anonymous User')
+          END as author_name,
+          CASE 
+            WHEN COALESCE(r.is_anonymous, 1) = 1 THEN NULL
+            WHEN r.patient_id IS NULL THEN NULL
+            ELSE NULL
+          END as author_image`;
+      } else {
+        replyQuery += `,
+          'Anonymous User' as author_name,
+          NULL as author_image`;
+      }
+      
+      replyQuery += `
+        FROM forum_replies r`;
+      
+      if (hasReplyPatientId && hasReplyIsAnonymous) {
+        replyQuery += ` LEFT JOIN patients pat ON r.patient_id = pat.patient_id
+          LEFT JOIN users u ON pat.created_by = u.user_id`;
+      }
+      
+      replyQuery += ` WHERE r.post_id = ?`;
+      
+      // Admins can see all replies (pending, approved, rejected)
+      // Non-admins only see approved replies
+      if (hasReplyStatus) {
+        const isUserAdmin = req.user && (req.user.role === 'admin' || req.user.role === 'super_admin');
+        if (isUserAdmin) {
+          // Admins see pending and approved replies for moderation
+          replyQuery += ` AND COALESCE(r.status, 'approved') IN ('pending', 'approved')`;
+        } else {
+          // Non-admins only see approved replies (visible)
+          replyQuery += ` AND COALESCE(r.status, 'approved') = 'approved'`;
+        }
+      }
+      
+      replyQuery += ` ORDER BY r.created_at ASC`;
+      
+      [replies] = await db.query(replyQuery, [threadId]);
+    } catch (replyErr) {
+      console.error('[API] Error fetching replies:', replyErr.message);
+      // Continue with empty replies array
+      replies = [];
+    }
     
-    // Update view count
-    await db.query(`
-      UPDATE forum_posts SET view_count = view_count + 1 WHERE post_id = ?
-    `, [threadId]);
+    // Update view count (try to update, ignore if column doesn't exist)
+    try {
+      await db.query(`
+        UPDATE forum_posts SET view_count = COALESCE(view_count, 0) + 1 WHERE post_id = ?
+      `, [threadId]);
+    } catch (updateErr) {
+      // Column might not exist, continue without updating view count
+      console.log('[API] Could not update view count (column may not exist):', updateErr.message);
+    }
     
-    // Transform to thread format for backward compatibility
+    // Get reactions for the post and replies
+    const postIds = [threadId, ...replies.map(r => r.reply_id).filter(Boolean)];
+    let reactions = {};
+    let userReactions = {};
+    
+    if (postIds.length > 0) {
+      try {
+        // Check if forum_reactions table exists
+        const [tables] = await db.query(`
+          SELECT TABLE_NAME 
+          FROM information_schema.TABLES 
+          WHERE TABLE_SCHEMA = DATABASE() 
+          AND TABLE_NAME = 'forum_reactions'
+        `);
+        
+        if (tables.length > 0) {
+          // Get reaction counts grouped by post and type
+          const placeholders = postIds.map(() => '?').join(',');
+          const [reactionData] = await db.query(`
+            SELECT 
+              post_id,
+              reaction_type,
+              COUNT(*) as count
+            FROM forum_reactions
+            WHERE post_id IN (${placeholders})
+            GROUP BY post_id, reaction_type
+          `, postIds);
+          
+          reactionData.forEach(r => {
+            if (!reactions[r.post_id]) {
+              reactions[r.post_id] = {};
+            }
+            reactions[r.post_id][r.reaction_type] = parseInt(r.count) || 0;
+          });
+          
+          // Get user's reactions if authenticated
+          if (req.user && req.user.user_id) {
+            const [userReactionData] = await db.query(`
+              SELECT post_id, reaction_type
+              FROM forum_reactions
+              WHERE post_id IN (${placeholders}) AND user_id = ?
+            `, [...postIds, req.user.user_id]);
+            
+            userReactionData.forEach(r => {
+              if (!userReactions[r.post_id]) {
+                userReactions[r.post_id] = [];
+              }
+              userReactions[r.post_id].push(r.reaction_type);
+            });
+          }
+        }
+      } catch (reactionErr) {
+        console.error('[API] Error fetching reactions:', reactionErr.message);
+        console.error('[API] Reaction error stack:', reactionErr.stack);
+        // Continue without reactions
+      }
+    }
+    
+    // Transform to thread format aligned with Module 12 structure
     res.json({
       success: true,
       thread: {
         topic_id: post.post_id,
         post_id: post.post_id,
-        title: post.title,
-        description: post.content,
-        category: post.category_code,
+        title: post.title || '',
+        description: post.content || '',
+        category: post.category_code || 'general',
+        category_name: post.category_name || 'General',
         created_at: post.created_at,
-        username: post.author_name,
-        full_name: post.author_name,
-        profile_image: post.author_image,
-        is_pinned: post.is_pinned,
-        is_locked: post.is_locked,
-        status: post.status,
-        author_id: post.author_id
+        updated_at: post.updated_at,
+        username: post.username || post.full_name || 'Anonymous User',
+        full_name: post.full_name || post.username || 'Anonymous User',
+        profile_image: post.profile_image || null,
+        is_pinned: post.is_pinned || 0,
+        is_locked: post.is_locked || 0,
+        status: mapStatusToUser(post.status),
+        author_id: post.author_id || null,
+        reply_count: post.reply_count || 0,
+        view_count: post.view_count || 0,
+        is_anonymous: post.is_anonymous || 1,
+        reactions: reactions[threadId] || {},
+        user_reactions: userReactions[threadId] || []
       },
       posts: replies.map(reply => ({
-        post_id: reply.reply_id || reply.post_id,
+        post_id: reply.reply_id,
         reply_id: reply.reply_id,
-        content: reply.content,
+        content: reply.content || '',
         created_at: reply.created_at,
-        username: reply.author_name,
-        full_name: reply.author_name,
-        profile_image: reply.author_image,
-        author_id: reply.author_id,
-        reactions: {},
-        user_reactions: []
+        username: reply.author_name || 'Anonymous User',
+        full_name: reply.author_name || 'Anonymous User',
+        profile_image: reply.author_image || null,
+        is_anonymous: reply.is_anonymous || 1,
+        reactions: reactions[reply.reply_id] || {},
+        user_reactions: userReactions[reply.reply_id] || []
       }))
     });
   } catch (error) {
     console.error('[API] Error fetching thread:', error.message);
+    console.error('[API] Error stack:', error.stack);
+    console.error('[API] Thread ID:', threadId);
+    console.error('[API] User ID:', req.user?.user_id);
+    console.error('[API] User Role:', req.user?.role);
+    
+    // Try absolute simplest query as last resort
+    try {
+      console.log('[API] Attempting absolute simplest query...');
+      const [simplePost] = await db.query(`
+        SELECT post_id, content, created_at
+        FROM forum_posts
+        WHERE post_id = ?
+        LIMIT 1
+      `, [threadId]);
+      
+      if (simplePost.length > 0) {
+        return res.json({
+          success: true,
+          thread: {
+            topic_id: simplePost[0].post_id,
+            post_id: simplePost[0].post_id,
+            title: '',
+            description: simplePost[0].content || '',
+            category: 'general',
+            category_name: 'General',
+            created_at: simplePost[0].created_at,
+            updated_at: simplePost[0].created_at,
+            username: 'Anonymous User',
+            full_name: 'Anonymous User',
+            profile_image: null,
+            is_pinned: 0,
+            is_locked: 0,
+            status: 'posted',
+            author_id: null,
+            reply_count: 0,
+            view_count: 0,
+            is_anonymous: 1,
+            reactions: {},
+            user_reactions: []
+          },
+          posts: []
+        });
+      }
+    } catch (simpleError) {
+      console.error('[API] Even simplest query failed:', simpleError.message);
+    }
+    
     res.status(500).json({
       success: false,
       message: 'Failed to fetch thread',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+      stack: process.env.NODE_ENV === 'development' ? error.stack : undefined
     });
   }
 });
 
 // Legacy endpoint: POST /api/forum/threads (for backward compatibility)
+// Any patient can create a post - status will be 'pending' for admin moderation
 router.post('/threads', 
   authenticateToken,
   [
-    body('title').trim().isLength({ min: 3, max: 200 }).withMessage('Title must be 3-200 characters'),
-    body('content').trim().isLength({ min: 10, max: 5000 }).withMessage('Content must be 10-5000 characters'),
-    body('category').optional().isIn(['general', 'health', 'art', 'support', 'announcement']),
+    body('title').notEmpty().withMessage('Title is required').trim().isLength({ min: 3, max: 200 }).withMessage('Title must be 3-200 characters'),
+    body('content').notEmpty().withMessage('Content is required').trim().isLength({ min: 3, max: 5000 }).withMessage('Content must be at least 3 characters'),
+    body('category').optional({ nullable: true, checkFalsy: true }).trim().isIn(['general', 'health', 'art', 'support', 'announcement']).withMessage('Invalid category'),
+    body('tags').optional({ nullable: true, checkFalsy: true }),
   ],
   async (req, res) => {
+    console.log('[API] POST /api/forum/threads - Request body:', {
+      title: req.body.title?.substring(0, 50),
+      content: req.body.content?.substring(0, 50),
+      category: req.body.category,
+      hasTags: !!req.body.tags
+    });
+    
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      console.log('[API] Validation errors:', JSON.stringify(errors.array(), null, 2));
+      console.log('[API] Request body received:', {
+        titleLength: req.body.title?.length,
+        contentLength: req.body.content?.length,
+        category: req.body.category,
+        title: req.body.title,
+        content: req.body.content?.substring(0, 100)
+      });
       return res.status(400).json({
         success: false,
         message: 'Validation failed',
-        errors: errors.array()
+        errors: errors.array(),
+        received: {
+          titleLength: req.body.title?.length,
+          contentLength: req.body.content?.length,
+          category: req.body.category
+        }
       });
     }
 
     try {
-      const { title, content, category = 'general', tags } = req.body;
+      // Get and validate input
+      let { title, content, category = 'general', tags } = req.body;
+      
+      // Trim and validate
+      title = title?.trim();
+      content = content?.trim();
+      category = category?.trim() || 'general';
+      
+      // Additional validation
+      if (!title || title.length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: 'Title must be at least 3 characters',
+          received: { titleLength: title?.length }
+        });
+      }
+      
+      if (!content || content.length < 3) {
+        return res.status(400).json({
+          success: false,
+          message: 'Content must be at least 3 characters',
+          received: { contentLength: content?.length }
+        });
+      }
+      
+      if (title.length > 200) {
+        return res.status(400).json({
+          success: false,
+          message: 'Title must be at most 200 characters',
+          received: { titleLength: title.length }
+        });
+      }
+      
+      if (content.length > 5000) {
+        return res.status(400).json({
+          success: false,
+          message: 'Content must be at most 5000 characters',
+          received: { contentLength: content.length }
+        });
+      }
+      
+      // Validate category
+      const validCategories = ['general', 'health', 'art', 'support', 'announcement'];
+      if (!validCategories.includes(category)) {
+        console.log('[API] Invalid category, defaulting to general. Received:', category);
+        category = 'general';
+      }
+      
+      console.log('[API] Creating thread with category:', category, 'title length:', title.length, 'content length:', content.length);
       
       // Get category_id from category code
       const [categories] = await db.query(
@@ -803,15 +1268,26 @@ router.post('/threads',
       );
       
       if (categories.length === 0) {
-        return res.status(400).json({
-          success: false,
-          message: 'Invalid category'
-        });
+        console.log('[API] Category not found, trying to get default general category');
+        // Try to get any active category as fallback
+        const [fallbackCategories] = await db.query(
+          'SELECT category_id FROM forum_categories WHERE is_active = true LIMIT 1'
+        );
+        
+        if (fallbackCategories.length === 0) {
+          return res.status(400).json({
+            success: false,
+            message: 'No active categories found. Please contact administrator.'
+          });
+        }
+        
+        console.log('[API] Using fallback category:', fallbackCategories[0].category_id);
+        var category_id = fallbackCategories[0].category_id;
+      } else {
+        var category_id = categories[0].category_id;
       }
       
-      const category_id = categories[0].category_id;
-      
-      // Create post directly (reuse logic from posts endpoint)
+      // Create post - any authenticated user (patient) can create
       const userId = req.user.user_id;
       const userEmail = req.user.email;
       
@@ -824,7 +1300,8 @@ router.post('/threads',
       
       const postId = uuidv4();
       
-      // Create the post
+      // Create the post with status 'pending' - admin will approve to 'approved' (visible as 'posted') or reject to 'rejected' (visible as 'decline')
+      // Note: Database uses 'approved'/'rejected', but we map them to 'posted'/'decline' in responses
       await db.query(`
         INSERT INTO forum_posts (
           post_id, patient_id, category_id, title, content, 
@@ -873,27 +1350,24 @@ router.post('/threads',
 // Legacy endpoint: POST /api/forum/threads/:threadId/posts (for backward compatibility)
 router.post('/threads/:threadId/posts', 
   authenticateToken,
-  [
-    body('content').trim().isLength({ min: 1, max: 2000 }).withMessage('Content must be 1-2000 characters'),
-  ],
   async (req, res) => {
-    const errors = validationResult(req);
-    if (!errors.isEmpty()) {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation failed',
-        errors: errors.array()
-      });
-    }
-
     try {
       const { threadId } = req.params;
       
-      const { content, parentPostId } = req.body;
+      const { parentPostId } = req.body;
+      const content = (req.body.content || '').trim();
+      
+      // Minimal validation - just check content exists
+      if (!content || content.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Comment cannot be empty'
+        });
+      }
       const userId = req.user.user_id;
       const userEmail = req.user.email;
       
-      // Verify post exists and is not locked
+      // Verify post exists and is approved (status = 'approved' in DB, shown as 'posted' to users)
       const [postCheck] = await db.query(`
         SELECT post_id, is_locked, status FROM forum_posts 
         WHERE post_id = ? AND status = 'approved'
@@ -922,12 +1396,12 @@ router.post('/threads/:threadId/posts',
       
       const replyId = uuidv4();
       
-      // Create the reply
+      // Create the reply with status 'approved' so it's visible immediately (like Facebook comments)
       await db.query(`
         INSERT INTO forum_replies (
           reply_id, post_id, patient_id, content, is_anonymous, status, created_at
         )
-        VALUES (?, ?, ?, ?, ?, 'pending', NOW())
+        VALUES (?, ?, ?, ?, ?, 'approved', NOW())
       `, [replyId, threadId, patientId, content, is_anonymous]);
       
       // Update reply count
@@ -972,20 +1446,91 @@ router.post('/threads/:threadId/posts',
   }
 );
 
-// POST /api/forum/posts/:postId/reactions - Add or remove a reaction (simplified, reactions table may not exist)
+// POST /api/forum/posts/:postId/reactions - Add or remove a reaction
 router.post('/posts/:postId/reactions', 
   authenticateToken,
-  [
-    body('reactionType').isIn(['like', 'love']).withMessage('Invalid reaction type'),
-  ],
   async (req, res) => {
-    // For now, return success but don't actually store reactions
-    // This can be implemented later if forum_reactions table exists
-    res.json({
-      success: true,
-      message: 'Reaction updated successfully',
-      action: 'added'
-    });
+    try {
+      const { postId } = req.params;
+      const { reactionType } = req.body;
+      const userId = req.user.user_id;
+      
+      // Validate reaction type
+      if (!reactionType || !['like', 'love'].includes(reactionType)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid reaction type. Must be "like" or "love"'
+        });
+      }
+      
+      // Check if forum_reactions table exists
+      const [tables] = await db.query(`
+        SELECT TABLE_NAME 
+        FROM information_schema.TABLES 
+        WHERE TABLE_SCHEMA = DATABASE() 
+        AND TABLE_NAME = 'forum_reactions'
+      `);
+      
+      if (tables.length === 0) {
+        // Table doesn't exist, return success but don't store
+        return res.json({
+          success: true,
+          message: 'Reaction updated successfully',
+          action: 'added'
+        });
+      }
+      
+      // Check if user already reacted to this post
+      const [existingReactions] = await db.query(`
+        SELECT reaction_id, reaction_type 
+        FROM forum_reactions 
+        WHERE post_id = ? AND user_id = ?
+      `, [postId, userId]);
+      
+      let action = 'added';
+      
+      if (existingReactions.length > 0) {
+        const existing = existingReactions[0];
+        
+        // If same reaction type, remove it (toggle off)
+        if (existing.reaction_type === reactionType) {
+          await db.query(`
+            DELETE FROM forum_reactions 
+            WHERE reaction_id = ?
+          `, [existing.reaction_id]);
+          action = 'removed';
+        } else {
+          // Different reaction type, update it
+          await db.query(`
+            UPDATE forum_reactions 
+            SET reaction_type = ?, reacted_at = NOW() 
+            WHERE reaction_id = ?
+          `, [reactionType, existing.reaction_id]);
+          action = 'updated';
+        }
+      } else {
+        // No existing reaction, add new one
+        const reactionId = uuidv4();
+        await db.query(`
+          INSERT INTO forum_reactions (reaction_id, post_id, user_id, reaction_type, reacted_at)
+          VALUES (?, ?, ?, ?, NOW())
+        `, [reactionId, postId, userId, reactionType]);
+        action = 'added';
+      }
+      
+      res.json({
+        success: true,
+        message: 'Reaction updated successfully',
+        action: action
+      });
+    } catch (error) {
+      console.error('[API] Error updating reaction:', error.message);
+      res.status(500).json({
+        success: false,
+        message: 'Failed to update reaction',
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      });
+    }
   }
 );
 
@@ -1018,7 +1563,7 @@ router.put('/posts/:postId/approve', authenticateToken, async (req, res) => {
       });
     }
 
-    // Update post status
+    // Update post status to 'approved' (database value) - appears on forum as 'posted'
     await db.query(
       'UPDATE forum_posts SET status = ?, updated_at = NOW() WHERE post_id = ?',
       ['approved', postId]
@@ -1035,7 +1580,7 @@ router.put('/posts/:postId/approve', authenticateToken, async (req, res) => {
       entity_id: postId,
       record_id: postId,
       new_value: { status: 'approved' },
-      change_summary: `Post ${postId} approved by admin`,
+      change_summary: `Post ${postId} approved by admin - now visible on forum`,
       ip_address: getClientIp(req),
       user_agent: req.headers['user-agent'] || 'unknown',
       status: 'success',
@@ -1043,7 +1588,7 @@ router.put('/posts/:postId/approve', authenticateToken, async (req, res) => {
 
     res.json({
       success: true,
-      message: 'Post approved successfully'
+      message: 'Post approved successfully - now visible on forum'
     });
   } catch (error) {
     console.error('[API] Error approving post:', error.message);
@@ -1088,7 +1633,7 @@ router.put('/posts/:postId/reject',
         });
       }
 
-      // Update post status
+      // Update post status to 'rejected' (database value) - appears as 'decline', doesn't show on forum
       await db.query(
         'UPDATE forum_posts SET status = ?, updated_at = NOW() WHERE post_id = ?',
         ['rejected', postId]
@@ -1153,7 +1698,7 @@ router.put('/replies/:replyId/approve', authenticateToken, async (req, res) => {
       });
     }
 
-    // Update reply status
+    // Update reply status to 'approved' (database value) - appears on forum
     await db.query(
       'UPDATE forum_replies SET status = ? WHERE reply_id = ?',
       ['approved', replyId]
@@ -1170,7 +1715,7 @@ router.put('/replies/:replyId/approve', authenticateToken, async (req, res) => {
       entity_id: replyId,
       record_id: replyId,
       new_value: { status: 'approved' },
-      change_summary: `Reply ${replyId} approved by admin`,
+      change_summary: `Reply ${replyId} approved by admin - now visible`,
       ip_address: getClientIp(req),
       user_agent: req.headers['user-agent'] || 'unknown',
       status: 'success',
@@ -1223,7 +1768,7 @@ router.put('/replies/:replyId/reject',
         });
       }
 
-      // Update reply status
+      // Update reply status to 'rejected' (database value) - doesn't appear on forum
       await db.query(
         'UPDATE forum_replies SET status = ? WHERE reply_id = ?',
         ['rejected', replyId]
@@ -1240,7 +1785,7 @@ router.put('/replies/:replyId/reject',
         entity_id: replyId,
         record_id: replyId,
         new_value: { status: 'rejected', reason },
-        change_summary: `Reply ${replyId} rejected by admin${reason ? ': ' + reason : ''}`,
+        change_summary: `Reply ${replyId} declined by admin - will not appear on forum${reason ? ': ' + reason : ''}`,
         ip_address: getClientIp(req),
         user_agent: req.headers['user-agent'] || 'unknown',
         status: 'success',
@@ -1268,7 +1813,7 @@ router.put('/posts/:postId',
   authenticateToken,
   [
     body('title').optional().trim().isLength({ min: 3, max: 200 }),
-    body('content').optional().trim().isLength({ min: 10, max: 5000 }),
+    body('content').optional().trim().isLength({ min: 3, max: 5000 }),
   ],
   async (req, res) => {
     const errors = validationResult(req);

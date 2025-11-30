@@ -13,15 +13,15 @@ import patientDocumentsRoutes from './routes/patient-documents.js';
 import arpaRoutes from './routes/arpa.js';
 import facilityRoutes from './routes/facilities.js';
 import regionRoutes from './routes/regions.js';
-import inventoryRoutes from './routes/inventory.js';
-import inventoryTransactionsRoutes from './routes/inventory-transactions.js';
+import inventoryRoutes, { setSocketIO as setInventorySocketIO } from './routes/inventory.js';
+import inventoryTransactionsRoutes, { setSocketIO as setInventoryTransactionsSocketIO } from './routes/inventory-transactions.js';
 import inventoryAlertsRoutes from './routes/inventory-alerts.js';
 import inventorySuppliersRoutes from './routes/inventory-suppliers.js';
 import inventoryOrdersRoutes from './routes/inventory-orders.js';
 import prescriptionsRoutes, { setSocketIO as setPrescriptionsSocketIO } from './routes/prescriptions.js';
 import medicationsRoutes from './routes/medications.js';
 import clinicalRoutes from './routes/clinical-visits.js';
-import adherenceRoutes from './routes/medication-adherence.js';
+import adherenceRoutes, { setSocketIO as setMedicationAdherenceSocketIO } from './routes/medication-adherence.js';
 import profileRoutes from './routes/profile.js';
 import usersRoutes from './routes/users.js';
 import rolesRoutes from './routes/roles.js';
@@ -43,11 +43,12 @@ import userFacilityAssignmentsRoutes from './routes/user-facility-assignments.js
 import auditLogsRoutes from './routes/audit-logs.js';
 import surveyResponsesRoutes from './routes/survey-responses.js';
 import surveyMetricsRoutes from './routes/survey-metrics.js';
-import artRegimensRoutes from './routes/art-regimens.js';
+import artRegimensRoutes, { setSocketIO as setArtRegimensSocketIO } from './routes/art-regimens.js';
 import learningModulesRoutes from './routes/learning-modules.js';
 import forumRoutes from './routes/forum.js';
-import refillRequestRoutes from './routes/refill-requests.js';
+import refillRequestRoutes, { setSocketIO as setRefillRequestsSocketIO } from './routes/refill-requests.js';
 import appointmentRequestsRoutes, { setSocketIO as setAppointmentRequestsSocketIO } from './routes/appointment-requests.js';
+import { getInventoryAlertScheduler } from './utils/inventoryAlertScheduler.js';
 import doctorAssignmentsRoutes, { setSocketIO as setDoctorAssignmentsSocketIO } from './routes/doctor-assignments.js';
 
 import { processAppointmentReminders, processMedicationReminders, setSocketIO as setReminderServiceSocketIO } from './services/reminderService.js';
@@ -76,10 +77,19 @@ setSocketIO(io);
 setAppointmentRequestsSocketIO(io);
 // Set Socket.IO instance for doctor assignments route
 setDoctorAssignmentsSocketIO(io);
+// Set Socket.IO instance for medication adherence route
+setMedicationAdherenceSocketIO(io);
 // Set Socket.IO instance for prescriptions route
 setPrescriptionsSocketIO(io);
 // Set Socket.IO instance for reminder service
 setReminderServiceSocketIO(io);
+// Set Socket.IO instance for inventory routes
+setInventorySocketIO(io);
+setInventoryTransactionsSocketIO(io);
+// Set Socket.IO instance for refill requests route
+setRefillRequestsSocketIO(io);
+// Set Socket.IO instance for ART regimens route
+setArtRegimensSocketIO(io);
 
 app.use(cors({
   origin: function (origin, callback) {
@@ -176,7 +186,19 @@ io.on('connection', (socket) => {
   socket.on('sendToUser', ({ userId, notification }) => {
     io.to(`user_${userId}`).emit('newNotification', notification);
   });
+
+  // Join inventory room for real-time inventory updates
+  socket.on('joinInventoryRoom', (facilityId) => {
+    socket.join(`inventory_facility_${facilityId}`);
+    console.log(`📦 Client joined inventory room for facility ${facilityId}`);
+  });
 });
+
+// Initialize inventory alert scheduler with Socket.IO
+const inventoryAlertScheduler = getInventoryAlertScheduler(io);
+// Start automatic alert generation (runs every 60 minutes)
+inventoryAlertScheduler.start(60);
+console.log('✅ Inventory alert scheduler started');
 
 const PORT = process.env.PORT || 5000;
 const HOST = process.env.HOST || '0.0.0.0'; // Listen on all interfaces
