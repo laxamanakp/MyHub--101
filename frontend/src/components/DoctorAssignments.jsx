@@ -720,7 +720,6 @@ const AssignmentModal = ({ mode, assignment, providers, facilities, onClose, onS
     }
   );
 
-
   const handleSubmit = (e) => {
     e.preventDefault();
     
@@ -744,10 +743,12 @@ const AssignmentModal = ({ mode, assignment, providers, facilities, onClose, onS
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
-    setFormData({
+    const updated = {
       ...formData,
       [name]: type === 'checkbox' ? checked : value
-    });
+    };
+
+    setFormData(updated);
   };
 
 

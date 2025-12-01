@@ -3561,6 +3561,44 @@ const MyAppointmentModal = ({ mode, appointment, facilities, providers: initialP
     const [loadingTimeSlots, setLoadingTimeSlots] = useState(false);
     const getAuthToken = () => localStorage.getItem('token');
 
+    // Ensure providers that appear in availability slots are also present
+    // in the providers dropdown (especially for patients requesting appointments)
+    useEffect(() => {
+        if (!availableTimeSlots || availableTimeSlots.length === 0) return;
+
+        setProviders((prevProviders) => {
+            const existingIds = new Set(
+                (prevProviders || []).map((p) => p.provider_id || p.user_id)
+            );
+
+            const extraProviders = [];
+
+            availableTimeSlots.forEach((slot) => {
+                if (!slot.provider_id) return;
+                const id = slot.provider_id;
+                if (existingIds.has(id)) return;
+
+                extraProviders.push({
+                    provider_id: id,
+                    user_id: id,
+                    full_name: slot.provider_name || slot.provider || 'Provider',
+                    provider_name: slot.provider_name || slot.provider || 'Provider',
+                    username: slot.provider_name || slot.provider || 'provider',
+                    email: null,
+                    role: 'physician',
+                    status: 'active',
+                    facility_id: slot.facility_id || null,
+                    facility_name: slot.facility_name || null
+                });
+
+                existingIds.add(id);
+            });
+
+            if (extraProviders.length === 0) return prevProviders;
+            return [...(prevProviders || []), ...extraProviders];
+        });
+    }, [availableTimeSlots]);
+
     // Fetch availability slots for modal calendar
     const fetchModalAvailabilitySlots = async (month) => {
         try {
@@ -3752,30 +3790,32 @@ const MyAppointmentModal = ({ mode, appointment, facilities, providers: initialP
         };
     }, [showCalendar]);
 
-    // Helper function to fetch providers (matching DoctorAssignments.jsx approach)
+    // Helper function to fetch providers for the modal.
+    // IMPORTANT: This should be aligned with Module 6 (doctor_assignments/availability),
+    // and should NOT depend on Settings → user_facility_assignments.
     const fetchProvidersForModal = async (facilityId = null) => {
         try {
             const token = getAuthToken();
             if (!token) return;
 
-            console.log('Fetching providers from /users/providers endpoint...', facilityId ? `for facility: ${facilityId}` : '');
-            
-            let url = `${API_BASE_URL}/users/providers`;
+            // First try doctor-assignments/providers, which is aligned with Module 6
+            // and reflects which doctors actually have assignments/slots.
+            let url = `${API_BASE_URL}/doctor-assignments/providers`;
             if (facilityId) {
                 url += `?facility_id=${facilityId}`;
             }
-            
+
+            console.log('Fetching providers from /doctor-assignments/providers...', facilityId ? `for facility: ${facilityId}` : '');
+
             let response = await fetch(url, {
                 headers: { Authorization: `Bearer ${token}` }
             });
 
-            // If users/providers doesn't work, try doctor-assignments/providers
+            // If doctor-assignments/providers is not available, fall back to /users/providers
+            // WITHOUT facility filtering (to avoid coupling to Settings facility assignments).
             if (!response.ok && (response.status === 404 || response.status === 403)) {
-                console.log('Trying fallback endpoint /doctor-assignments/providers...');
-                url = `${API_BASE_URL}/doctor-assignments/providers`;
-                if (facilityId) {
-                    url += `?facility_id=${facilityId}`;
-                }
+                console.log('Falling back to /users/providers without facility filter...');
+                url = `${API_BASE_URL}/users/providers`;
                 response = await fetch(url, {
                     headers: { Authorization: `Bearer ${token}` }
                 });
@@ -3786,12 +3826,10 @@ const MyAppointmentModal = ({ mode, appointment, facilities, providers: initialP
             }
 
             const data = await response.json();
-            console.log('Provider fetch response:', data);
+            console.log('Provider fetch (modal) response:', data);
 
             if (data.success) {
-                // Handle both response formats (matching DoctorAssignments.jsx)
                 if (data.providers) {
-                    // Map to consistent format
                     const providersList = data.providers.map(p => ({
                         user_id: p.user_id || p.provider_id,
                         provider_id: p.provider_id || p.user_id,
@@ -3804,10 +3842,9 @@ const MyAppointmentModal = ({ mode, appointment, facilities, providers: initialP
                         facility_id: p.facility_id,
                         facility_name: p.facility_name
                     }));
-                    console.log('Setting providers:', providersList.length);
+                    console.log('Setting modal providers from providers list:', providersList.length);
                     setProviders(providersList);
                 } else if (data.users) {
-                    // Fallback if response has 'users' instead of 'providers'
                     const providersList = data.users
                         .filter(u => u.role?.toLowerCase() === 'physician')
                         .map(p => ({
@@ -3822,17 +3859,17 @@ const MyAppointmentModal = ({ mode, appointment, facilities, providers: initialP
                             facility_id: p.facility_id,
                             facility_name: p.facility_name
                         }));
-                    console.log('Setting providers from users:', providersList.length);
+                    console.log('Setting modal providers from users list:', providersList.length);
                     setProviders(providersList);
                 } else {
-                    console.warn('No providers found in response:', data);
+                    console.warn('No providers found in modal response:', data);
                     setProviders([]);
                 }
             } else {
                 throw new Error(data.message || 'Failed to fetch providers');
             }
         } catch (error) {
-            console.error('Error fetching providers:', error);
+            console.error('Error fetching providers for modal:', error);
             setProviders([]);
         }
     };

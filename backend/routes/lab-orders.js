@@ -592,12 +592,13 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     await connection.beginTransaction();
 
-    // Check permissions - only admins and physicians can delete
-    if (!['admin', 'physician'].includes(req.user.role)) {
+    // Check permissions - admins, physicians, and lab personnel can delete
+    const userRole = (req.user.role || '').toLowerCase();
+    if (!['admin', 'physician', 'lab_personnel'].includes(userRole)) {
       await connection.rollback();
       return res.status(403).json({
         success: false,
-        message: 'Access denied. Only administrators and physicians can delete lab orders.',
+        message: 'Access denied. Only administrators, physicians, and lab personnel can delete lab orders.',
       });
     }
 

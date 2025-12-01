@@ -13,6 +13,8 @@ const AvailabilitySlots = ({ socket }) => {
     // Filters
     const [facilities, setFacilities] = useState([]);
     const [providers, setProviders] = useState([]);
+    const [userRole, setUserRole] = useState(null);
+    const [currentUserId, setCurrentUserId] = useState(null);
     const [filters, setFilters] = useState({
         facility_id: '',
         provider_id: '',
@@ -27,10 +29,47 @@ const AvailabilitySlots = ({ socket }) => {
         return localStorage.getItem('token');
     };
 
+    // Initialize current user/role (to respect facility assignments from Settings)
     useEffect(() => {
+        const initUser = async () => {
+            try {
+                const userStr = localStorage.getItem('user');
+                if (userStr) {
+                    const user = JSON.parse(userStr);
+                    setUserRole(user.role || null);
+                    setCurrentUserId(user.user_id || null);
+                    return;
+                }
+
+                const token = getAuthToken();
+                if (!token) return;
+
+                const response = await fetch(`${API_BASE_URL}/auth/me`, {
+                    headers: { Authorization: `Bearer ${token}` }
+                });
+
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.success && data.user) {
+                        setUserRole(data.user.role || null);
+                        setCurrentUserId(data.user.user_id || null);
+                    }
+                }
+            } catch (error) {
+                console.error('Error initializing user for AvailabilitySlots:', error);
+            }
+        };
+
+        initUser();
+    }, []);
+
+    // Once we know the user role / id, load facilities and providers
+    useEffect(() => {
+        if (!userRole && !currentUserId) return;
         fetchFacilities();
         fetchProviders();
-    }, []);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [userRole, currentUserId]);
 
     // Fetch slots when component mounts or when backend filters change
     useEffect(() => {
@@ -179,6 +218,52 @@ const AvailabilitySlots = ({ socket }) => {
             const token = getAuthToken();
             if (!token) return;
 
+            // For non-admin users, respect facility assignments defined in Settings → Facility Assignments
+            // so we only show facilities the user is actually assigned to (avoids cross-facility conflicts).
+            const normalizedRole = userRole ? userRole.toLowerCase() : null;
+            const isAdmin = normalizedRole === 'admin' || normalizedRole === 'superadmin';
+
+            if (!isAdmin && currentUserId) {
+                const response = await fetch(
+                    `${API_BASE_URL}/user-facility-assignments/user/${currentUserId}`,
+                    { headers: { Authorization: `Bearer ${token}` } }
+                );
+
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.success && Array.isArray(data.data)) {
+                        // Map assignments to a unique list of facilities
+                        const byId = new Map();
+                        data.data.forEach((assign) => {
+                            if (!assign.facility_id) return;
+                            if (!byId.has(assign.facility_id)) {
+                                byId.set(assign.facility_id, {
+                                    facility_id: assign.facility_id,
+                                    facility_name: assign.facility_name || 'Facility',
+                                    facility_type: assign.facility_type || null,
+                                    is_active: assign.facility_is_active !== undefined
+                                        ? assign.facility_is_active
+                                        : 1,
+                                    is_primary: assign.is_primary || 0
+                                });
+                            }
+                        });
+
+                        const assignedFacilities = Array.from(byId.values());
+                        setFacilities(assignedFacilities);
+
+                        // If no facility filter chosen yet, default to primary assigned facility (if any)
+                        if (!filters.facility_id && assignedFacilities.length > 0) {
+                            const primary = assignedFacilities.find(f => f.is_primary) || assignedFacilities[0];
+                            setFilters(prev => ({ ...prev, facility_id: primary.facility_id }));
+                        }
+                        return;
+                    }
+                }
+                // If assignments call fails, fall back to full facilities list below
+            }
+
+            // Admins (and fallback) – can see all facilities
             const response = await fetch(`${API_BASE_URL}/facilities`, {
                 headers: { Authorization: `Bearer ${token}` }
             });

@@ -786,12 +786,18 @@ const LabTests = () => {
     setModalType(type);
     setSelectedItem(item);
 
-    // Ensure patients are fetched when opening addOrder or addResult modals
+    // Ensure patients and lab orders are fetched when opening addOrder or addResult modals
     // Only fetch if user has permission (admin, physician, nurse, case_manager, lab_personnel)
     if ((type === 'addOrder' || type === 'addResult') && userRole !== 'patient') {
       const allowedRoles = ['admin', 'physician', 'nurse', 'case_manager', 'lab_personnel'];
-      if (userRole && allowedRoles.includes(userRole) && patients.length === 0) {
-        fetchPatients();
+      if (userRole && allowedRoles.includes(userRole)) {
+        if (patients.length === 0) {
+          fetchPatients();
+        }
+        // Ensure lab orders exist for the "Lab Order *" dropdown in Add Result
+        if (labOrders.length === 0) {
+          fetchLabOrders();
+        }
       }
     }
 
@@ -2170,21 +2176,23 @@ const LabTests = () => {
                       <td style={styles.tableCell}>{order.orderedBy}</td>
                       <td style={styles.tableCell}>
                         <div style={styles.actionsCell}>
-                          <button
-                            style={{
-                              ...styles.actionButton,
-                              ...styles.viewButton,
-                            }}
-                            onClick={() => openModal('viewOrder', order)}
-                            onMouseEnter={(e) =>
-                              (e.target.style.background = '#A31D1D')
-                            }
-                            onMouseLeave={(e) =>
-                              (e.target.style.background = '#D84040')
-                            }
-                          >
-                            View
-                          </button>
+                          {order.status !== 'cancelled' && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                ...styles.viewButton,
+                              }}
+                              onClick={() => openModal('viewOrder', order)}
+                              onMouseEnter={(e) =>
+                                (e.target.style.background = '#A31D1D')
+                              }
+                              onMouseLeave={(e) =>
+                                (e.target.style.background = '#D84040')
+                              }
+                            >
+                              View
+                            </button>
+                          )}
                           {userRole === 'lab_personnel' && order.status !== 'completed' && order.status !== 'cancelled' && (
                             <button
                               style={{
@@ -2266,7 +2274,7 @@ const LabTests = () => {
                               Complete
                             </button>
                           )}
-                          {userRole === 'lab_personnel' && (
+                          {userRole === 'lab_personnel' && order.status !== 'cancelled' && (
                             <button
                               style={{
                                 ...styles.actionButton,
@@ -2397,7 +2405,7 @@ const LabTests = () => {
                         </td>
                         <td style={styles.tableCell}>
                           <div style={styles.actionsCell}>
-                            {userRole !== 'patient' && (
+                            {userRole && (
                               <button
                                 style={{
                                   ...styles.actionButton,
@@ -2575,15 +2583,22 @@ const LabTests = () => {
                       name="order_id"
                       value={newTest.order_id}
                       onChange={(e) => {
-                        const selectedOrder = labOrders.find(
-                          (o) => o.order_id === e.target.value
-                        );
+                        const selectedOrder = labOrders.find((o) => {
+                          const id = o.order_id || o.id;
+                          return String(id) === String(e.target.value);
+                        });
                         if (selectedOrder) {
                           setNewTest((prev) => ({
                             ...prev,
-                            order_id: e.target.value,
+                            order_id: String(
+                              selectedOrder.order_id || selectedOrder.id
+                            ),
                             patient_id: selectedOrder.patient_id,
-                            test_name: selectedOrder.testName,
+                            test_name:
+                              selectedOrder.testName ||
+                              selectedOrder.test_panel ||
+                              selectedOrder.test_name ||
+                              '',
                           }));
                         } else {
                           handleInputChange(e, 'test');
@@ -2599,9 +2614,16 @@ const LabTests = () => {
                             o.status !== 'completed' && o.status !== 'cancelled'
                         )
                         .map((order) => (
-                          <option key={order.order_id} value={order.order_id}>
-                            {order.patient} - {order.testName} ({order.status})
-                            - {order.date}
+                          <option
+                            key={order.order_id || order.id}
+                            value={order.order_id || order.id}
+                          >
+                            {order.patient} -{' '}
+                            {order.testName ||
+                              order.test_panel ||
+                              order.test_name ||
+                              'Unknown Test'}{' '}
+                            ({order.status}) - {order.date}
                           </option>
                         ))}
                     </select>

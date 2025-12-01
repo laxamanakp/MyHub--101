@@ -29,7 +29,9 @@ router.get('/', authenticateToken, async (req, res) => {
         CONCAT(u1.full_name) AS created_by_name,
         CONCAT(u2.full_name) AS reviewer_name,
         lo.test_panel AS order_test_panel,
-        lo.order_date
+        lo.order_date,
+        lo.status AS order_status,
+        lo.priority AS order_priority
       FROM lab_results lr
       LEFT JOIN patients p ON lr.patient_id = p.patient_id
       LEFT JOIN users u1 ON lr.created_by = u1.user_id
@@ -93,8 +95,9 @@ router.get('/', authenticateToken, async (req, res) => {
       reported_at: result.reported_at,
       collected_at: result.collected_at,
       labCode: `LAB-${result.reported_at ? new Date(result.reported_at).getFullYear() : '2025'}-${result.result_id.substring(0, 8).toUpperCase()}`,
-      status: 'completed', // Lab results are always completed
-      priority: 'routine', // Default, can be derived from order if needed
+      // Prefer status/priority from linked lab order when available
+      status: result.order_status || 'completed',
+      priority: result.order_priority || 'routine',
       notes: result.notes,
       performedBy: result.created_by_name || 'Unknown',
       created_by: result.created_by,
@@ -195,7 +198,9 @@ router.get('/patient/:patient_id', authenticateToken, async (req, res) => {
         CONCAT(u1.full_name) AS created_by_name,
         CONCAT(u2.full_name) AS reviewer_name,
         lo.test_panel AS order_test_panel,
-        lo.order_date
+        lo.order_date,
+        lo.status AS order_status,
+        lo.priority AS order_priority
       FROM lab_results lr
       LEFT JOIN patients p ON lr.patient_id = p.patient_id
       LEFT JOIN users u1 ON lr.created_by = u1.user_id
@@ -237,8 +242,8 @@ router.get('/patient/:patient_id', authenticateToken, async (req, res) => {
       reported_at: result.reported_at,
       collected_at: result.collected_at,
       labCode: `LAB-${result.reported_at ? new Date(result.reported_at).getFullYear() : '2025'}-${result.result_id.substring(0, 8).toUpperCase()}`,
-      status: 'completed',
-      priority: 'routine',
+      status: result.order_status || 'completed',
+      priority: result.order_priority || 'routine',
       notes: result.notes,
       performedBy: result.created_by_name || 'Unknown',
       created_by: result.created_by,
@@ -921,12 +926,13 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     await connection.beginTransaction();
 
-    // Check permissions - only admins and physicians can delete
-    if (!['admin', 'physician'].includes(req.user.role)) {
+    // Check permissions - admins, physicians, and lab personnel can delete
+    const userRole = (req.user.role || '').toLowerCase();
+    if (!['admin', 'physician', 'lab_personnel'].includes(userRole)) {
       await connection.rollback();
       return res.status(403).json({
         success: false,
-        message: 'Access denied. Only administrators and physicians can delete lab results.',
+        message: 'Access denied. Only administrators, physicians, and lab personnel can delete lab results.',
       });
     }
 

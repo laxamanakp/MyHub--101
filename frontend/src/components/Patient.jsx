@@ -18,6 +18,7 @@ import {
   Grid,
   List,
 } from 'lucide-react';
+import { API_BASE_URL } from '../config/api';
 
 const API_URL = 'http://localhost:5000/api';
 
@@ -67,11 +68,49 @@ const Patients = () => {
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(false);
   const [viewMode, setViewMode] = useState('grid'); // 'grid' or 'list'
+  const [userRole, setUserRole] = useState(null);
+  const [arpaScores, setArpaScores] = useState([]);
+  const [arpaLoading, setArpaLoading] = useState(false);
 
   // Get token from localStorage
   const getAuthToken = () => {
     return localStorage.getItem('token');
   };
+
+  // Get current user role (used to control ARPA visibility)
+  useEffect(() => {
+    const fetchUserRole = async () => {
+      try {
+        // Prefer cached user object if available
+        const userStr = localStorage.getItem('user');
+        if (userStr) {
+          const user = JSON.parse(userStr);
+          if (user?.role) {
+            setUserRole(user.role);
+            return;
+          }
+        }
+
+        const token = getAuthToken();
+        if (!token) return;
+
+        const response = await fetch(`${API_BASE_URL}/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success && data.user?.role) {
+            setUserRole(data.user.role);
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching user role for Patients:', error);
+      }
+    };
+
+    fetchUserRole();
+  }, []);
 
   // Fetch patients from API
   const fetchPatients = async () => {
@@ -383,6 +422,70 @@ const Patients = () => {
   const handleArpaAssessment = (patient) => {
     setSelectedPatient(patient);
     setShowArpaModal(true);
+    fetchArpaScoresForPatient(patient.id);
+  };
+
+  const fetchArpaScoresForPatient = async (patientId) => {
+    try {
+      setArpaLoading(true);
+      setArpaScores([]);
+
+      const token = getAuthToken();
+      if (!token) {
+        setToast({
+          message: 'Please login to view ARPA scores',
+          type: 'error',
+        });
+        return;
+      }
+
+      // Fetch current ARPA score and history in parallel (same pattern as Profile.jsx)
+      const [currentRes, historyRes] = await Promise.all([
+        fetch(`${API_URL}/arpa/patient/${patientId}`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }),
+        fetch(`${API_URL}/arpa/patient/${patientId}/history?limit=10`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }),
+      ]);
+
+      const currentARPAData = await currentRes.json();
+      const historyData = await historyRes.json();
+
+      const allScores = [];
+      if (currentARPAData.success && currentARPAData.data) {
+        allScores.push(currentARPAData.data);
+      }
+      if (historyData.success && historyData.data) {
+        historyData.data.forEach((score) => {
+          if (!allScores.find((s) => s.risk_score_id === score.risk_score_id)) {
+            allScores.push(score);
+          }
+        });
+      }
+
+      // Sort by calculated_on date (most recent first)
+      allScores.sort((a, b) => {
+        const dateA = new Date(a.calculated_on || a.arpa_last_calculated || 0);
+        const dateB = new Date(b.calculated_on || b.arpa_last_calculated || 0);
+        return dateB - dateA;
+      });
+
+      setArpaScores(allScores);
+    } catch (error) {
+      console.error('Error fetching ARPA scores for patient:', error);
+      setToast({
+        message: 'Failed to load ARPA scores for this patient',
+        type: 'error',
+      });
+      setArpaScores([]);
+    } finally {
+      setArpaLoading(false);
+    }
   };
 
   const handleSavePatient = async () => {
@@ -806,30 +909,32 @@ const Patients = () => {
                   >
                     <Eye size={16} />
                   </button>
-                  <button
-                    onClick={() => handleArpaAssessment(patient)}
-                    style={{
-                      padding: '8px',
-                      background: '#F8F2DE',
-                      color: '#A31D1D',
-                      border: 'none',
-                      borderRadius: '8px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      transition: 'background 0.2s',
-                    }}
-                    title="ARPA Assessment"
-                    onMouseEnter={(e) => {
-                      e.currentTarget.style.background = '#F8F2DE';
-                    }}
-                    onMouseLeave={(e) => {
-                      e.currentTarget.style.background = '#F8F2DE';
-                    }}
-                  >
-                    <Activity size={16} />
-                  </button>
+                  {userRole?.toLowerCase() === 'physician' && (
+                    <button
+                      onClick={() => handleArpaAssessment(patient)}
+                      style={{
+                        padding: '8px',
+                        background: '#F8F2DE',
+                        color: '#A31D1D',
+                        border: 'none',
+                        borderRadius: '8px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        transition: 'background 0.2s',
+                      }}
+                      title="ARPA Assessment"
+                      onMouseEnter={(e) => {
+                        e.currentTarget.style.background = '#F8F2DE';
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = '#F8F2DE';
+                      }}
+                    >
+                      <Activity size={16} />
+                    </button>
+                  )}
                   <button
                     onClick={() => handleEditPatient(patient)}
                     style={{
@@ -1155,30 +1260,32 @@ const Patients = () => {
                     >
                       <Eye size={14} />
                     </button>
-                    <button
-                      onClick={() => handleArpaAssessment(patient)}
-                      style={{
-                        padding: '6px',
-                        background: '#F8F2DE',
-                        color: '#A31D1D',
-                        border: 'none',
-                        borderRadius: '4px',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        transition: 'background 0.2s',
-                      }}
-                      title="ARPA Assessment"
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = '#F8F2DE';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = '#F8F2DE';
-                      }}
-                    >
-                      <Activity size={14} />
-                    </button>
+                    {userRole?.toLowerCase() === 'physician' && (
+                      <button
+                        onClick={() => handleArpaAssessment(patient)}
+                        style={{
+                          padding: '6px',
+                          background: '#F8F2DE',
+                          color: '#A31D1D',
+                          border: 'none',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          transition: 'background 0.2s',
+                        }}
+                        title="ARPA Assessment"
+                        onMouseEnter={(e) => {
+                          e.currentTarget.style.background = '#F8F2DE';
+                        }}
+                        onMouseLeave={(e) => {
+                          e.currentTarget.style.background = '#F8F2DE';
+                        }}
+                      >
+                        <Activity size={14} />
+                      </button>
+                    )}
                     <button
                       onClick={() => handleEditPatient(patient)}
                       style={{
@@ -3589,6 +3696,26 @@ const Patients = () => {
 
     const { arpaData } = selectedPatient;
 
+    // Derive primary ARPA score from backend data if available, otherwise fall back to mock data
+    const primaryScore = arpaScores.length > 0 ? arpaScores[0] : null;
+    const primaryScoreValue =
+      primaryScore?.score ?? primaryScore?.arpa_risk_score ?? null;
+
+    // Risk level mapping aligned with Profile.jsx / ARPA docs
+    const derivedRiskLevel =
+      primaryScore?.risk_level ||
+      (primaryScoreValue != null
+        ? primaryScoreValue >= 75
+          ? 'CRITICAL'
+          : primaryScoreValue >= 50
+          ? 'HIGH'
+          : primaryScoreValue >= 25
+          ? 'MEDIUM'
+          : 'LOW'
+        : arpaData?.riskLevel || 'LOW');
+
+    const displayRiskLevel = derivedRiskLevel;
+
     return (
       <div
         style={{
@@ -3669,10 +3796,10 @@ const Patients = () => {
                 style={{
                   margin: '0 0 10px 0',
                   fontSize: '18px',
-                  color: getRiskLevelColor(arpaData.riskLevel),
+                  color: getRiskLevelColor(displayRiskLevel),
                 }}
               >
-                Risk Level: {arpaData.riskLevel}
+                Risk Level: {displayRiskLevel}
               </h3>
               <div style={{ display: 'flex', alignItems: 'center' }}>
                 <span
@@ -3682,10 +3809,12 @@ const Patients = () => {
                     color: '#A31D1D',
                   }}
                 >
-                  {arpaData.compliancePercentage}%
+                  {primaryScoreValue != null
+                    ? primaryScoreValue
+                    : arpaData.compliancePercentage}
                 </span>
                 <span style={{ marginLeft: '10px', color: '#A31D1D' }}>
-                  Compliance Rate
+                  {primaryScoreValue != null ? 'Risk Score' : 'Compliance Rate'}
                 </span>
               </div>
             </div>
@@ -3695,10 +3824,16 @@ const Patients = () => {
                 height: '100px',
                 borderRadius: '50%',
                 background: `conic-gradient(
-                  ${getRiskLevelColor(arpaData.riskLevel)} 0% ${
-                  arpaData.compliancePercentage
+                  ${getRiskLevelColor(displayRiskLevel)} 0% ${
+                  primaryScoreValue != null
+                    ? primaryScoreValue
+                    : arpaData.compliancePercentage
                 }%,
-                  #e9ecef ${arpaData.compliancePercentage}% 100%
+                  #e9ecef ${
+                    primaryScoreValue != null
+                      ? primaryScoreValue
+                      : arpaData.compliancePercentage
+                  }% 100%
                 )`,
                 display: 'flex',
                 justifyContent: 'center',
@@ -3718,7 +3853,9 @@ const Patients = () => {
                   fontWeight: 'bold',
                 }}
               >
-                {arpaData.compliancePercentage}%
+                {primaryScoreValue != null
+                  ? primaryScoreValue
+                  : arpaData.compliancePercentage}
               </div>
             </div>
           </div>
@@ -3964,6 +4101,127 @@ const Patients = () => {
               </div>
             </div>
           </div>
+
+          {/* ARPA Risk Score History (from backend) */}
+          {arpaLoading ? (
+            <div style={{ marginBottom: '20px' }}>
+              <h3
+                style={{
+                  margin: '0 0 10px 0',
+                  color: '#A31D1D',
+                  fontWeight: 'bold',
+                }}
+              >
+                Risk Score History
+              </h3>
+              <p style={{ color: '#6c757d', fontSize: '14px' }}>Loading ARPA history...</p>
+            </div>
+          ) : (
+            arpaScores.length > 0 && (
+              <div style={{ marginBottom: '30px' }}>
+                <h3
+                  style={{
+                    margin: '0 0 15px 0',
+                    color: '#A31D1D',
+                    fontWeight: 'bold',
+                  }}
+                >
+                  Risk Score History
+                </h3>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '10px',
+                    maxHeight: '240px',
+                    overflowY: 'auto',
+                  }}
+                >
+                  {arpaScores.map((score, index) => {
+                    const scoreValue =
+                      score.score ?? score.arpa_risk_score ?? null;
+                    const riskLevel =
+                      score.risk_level ||
+                      (scoreValue != null
+                        ? scoreValue >= 75
+                          ? 'CRITICAL'
+                          : scoreValue >= 50
+                          ? 'HIGH'
+                          : scoreValue >= 25
+                          ? 'MEDIUM'
+                          : 'LOW'
+                        : 'LOW');
+
+                    const color =
+                      riskLevel === 'CRITICAL'
+                        ? '#dc3545'
+                        : riskLevel === 'HIGH'
+                        ? '#fd7e14'
+                        : riskLevel === 'MEDIUM'
+                        ? '#ffc107'
+                        : '#28a745';
+
+                    const isMostRecent = index === 0;
+
+                    return (
+                      <div
+                        key={score.risk_score_id || `score-${index}`}
+                        style={{
+                          padding: '12px',
+                          borderRadius: '6px',
+                          border: isMostRecent
+                            ? '2px solid #D84040'
+                            : '1px solid #e9ecef',
+                          background: isMostRecent ? '#fff5f5' : '#ffffff',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <div>
+                          <div
+                            style={{
+                              fontSize: '16px',
+                              fontWeight: 'bold',
+                              color,
+                            }}
+                          >
+                            {scoreValue != null ? scoreValue : 'N/A'}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: '12px',
+                              color: '#6c757d',
+                              marginTop: '2px',
+                            }}
+                          >
+                            {score.calculated_on || score.arpa_last_calculated
+                              ? new Date(
+                                  score.calculated_on ||
+                                    score.arpa_last_calculated
+                                ).toLocaleDateString()
+                              : 'Date unknown'}
+                          </div>
+                        </div>
+                        <div
+                          style={{
+                            padding: '4px 10px',
+                            borderRadius: '14px',
+                            background: color,
+                            color: 'white',
+                            fontSize: '11px',
+                            fontWeight: 'bold',
+                          }}
+                        >
+                          {riskLevel}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )
+          )}
 
           <div
             style={{
