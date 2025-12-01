@@ -11,7 +11,7 @@ const router = express.Router();
 router.get('/', authenticateToken, async (req, res) => {
   try {
     if (
-      !['admin', 'physician', 'nurse', 'case_manager'].includes(req.user.role)
+      !['admin', 'physician', 'nurse', 'case_manager', 'lab_personnel'].includes(req.user.role)
     ) {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }

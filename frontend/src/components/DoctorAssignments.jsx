@@ -1003,8 +1003,24 @@ const ConflictsModal = ({ assignment, onClose }) => {
   const [conflicts, setConflicts] = useState([]);
   const [loading, setLoading] = useState(false);
   const [showAddConflict, setShowAddConflict] = useState(false);
-  const [newConflict, setNewConflict] = useState({
-    conflict_date: '',
+  
+  // Helper to format date for input (YYYY-MM-DD)
+  const formatDateForInput = (dateString) => {
+    if (!dateString) return '';
+    if (typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString)) {
+      return dateString;
+    }
+    const date = new Date(dateString);
+    if (isNaN(date.getTime())) return '';
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  // Initialize newConflict state with assignment date
+  const getInitialConflictState = () => ({
+    conflict_date: assignment?.assignment_date ? formatDateForInput(assignment.assignment_date) : '',
     conflict_type: 'leave',
     reason: '',
     start_time: '',
@@ -1012,6 +1028,8 @@ const ConflictsModal = ({ assignment, onClose }) => {
     is_all_day: true,
     facility_id: assignment?.facility_id || ''
   });
+
+  const [newConflict, setNewConflict] = useState(getInitialConflictState);
 
   useEffect(() => {
     if (assignment && assignment.conflicts) {
@@ -1025,22 +1043,50 @@ const ConflictsModal = ({ assignment, onClose }) => {
     return localStorage.getItem('token');
   };
 
+  const formatDate = (dateString) => {
+    if (!dateString) return 'N/A';
+    return new Date(dateString).toLocaleDateString('en-US', {
+      weekday: 'short',
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric'
+    });
+  };
+
+  const formatTime = (timeString) => {
+    if (!timeString) return 'N/A';
+    const [hours, minutes] = timeString.split(':');
+    const hour = parseInt(hours);
+    const ampm = hour >= 12 ? 'PM' : 'AM';
+    const displayHour = hour % 12 || 12;
+    return `${displayHour}:${minutes} ${ampm}`;
+  };
+
   const fetchConflicts = async () => {
     try {
       setLoading(true);
       const token = getAuthToken();
-      if (!token) return;
+      if (!token || !assignment) return;
 
       const response = await fetch(`${API_BASE_URL}/doctor-assignments/${assignment.assignment_id}`, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`);
+      }
+
       const data = await response.json();
-      if (data.success && data.data.conflicts) {
-        setConflicts(data.data.conflicts);
+      if (data.success && data.data) {
+        // Set conflicts array (may be empty array if no conflicts)
+        setConflicts(data.data.conflicts || []);
+      } else {
+        console.error('Failed to fetch conflicts:', data.message);
+        setConflicts([]);
       }
     } catch (error) {
       console.error('Error fetching conflicts:', error);
+      setConflicts([]);
     } finally {
       setLoading(false);
     }
@@ -1073,7 +1119,7 @@ const ConflictsModal = ({ assignment, onClose }) => {
         end_time: newConflict.is_all_day ? null : newConflict.end_time
       };
 
-      const response = await fetch(`${API_BASE_URL}/doctor-conflicts`, {
+      const response = await fetch(`${API_BASE_URL}/doctor-assignments/conflicts`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
@@ -1082,19 +1128,23 @@ const ConflictsModal = ({ assignment, onClose }) => {
         body: JSON.stringify(conflictPayload)
       });
 
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`HTTP error! status: ${response.status} - ${errorText}`);
+      }
+
       const data = await response.json();
 
       if (data.success) {
-        setNewConflict({
-          conflict_date: '',
-          conflict_type: 'leave',
-          reason: '',
-          start_time: '',
-          end_time: '',
-          is_all_day: true,
-          facility_id: assignment?.facility_id || ''
-        });
+        // Optimistically add the new conflict to the list
+        if (data.data) {
+          setConflicts(prevConflicts => [...prevConflicts, data.data]);
+        }
+        
+        setNewConflict(getInitialConflictState());
         setShowAddConflict(false);
+        
+        // Refresh conflicts from server to ensure consistency
         fetchConflicts();
       } else {
         throw new Error(data.message || 'Failed to add conflict');
@@ -1114,12 +1164,17 @@ const ConflictsModal = ({ assignment, onClose }) => {
       const token = getAuthToken();
       if (!token) return;
 
-      const response = await fetch(`${API_BASE_URL}/doctor-conflicts/${conflictId}`, {
+      const response = await fetch(`${API_BASE_URL}/doctor-assignments/conflicts/${conflictId}`, {
         method: 'DELETE',
         headers: {
           Authorization: `Bearer ${token}`
         }
       });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`HTTP error! status: ${response.status} - ${errorText}`);
+      }
 
       const data = await response.json();
 
@@ -1218,6 +1273,9 @@ const ConflictsModal = ({ assignment, onClose }) => {
                   borderRadius: '4px'
                 }}
               />
+              <p style={{ marginTop: '5px', fontSize: '12px', color: '#6c757d' }}>
+                Note: Conflicts for dates other than the assignment date ({formatDate(assignment?.assignment_date)}) may not appear in this list.
+              </p>
             </div>
             <div style={{ marginBottom: '15px' }}>
               <label style={{ display: 'block', marginBottom: '5px', fontWeight: 'bold' }}>Conflict Type <span style={{ color: 'red' }}>*</span></label>
@@ -1322,7 +1380,7 @@ const ConflictsModal = ({ assignment, onClose }) => {
                 onClick={() => {
                   setShowAddConflict(false);
                   setNewConflict({
-                    conflict_date: '',
+                    conflict_date: assignment?.assignment_date ? formatDateForInput(assignment.assignment_date) : '',
                     conflict_type: 'leave',
                     reason: '',
                     start_time: '',

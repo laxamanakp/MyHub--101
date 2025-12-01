@@ -680,19 +680,55 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     if (!availabilityCheck.available) {
       // Provide more detailed error message
       let errorMessage = 'The requested time slot is not available';
+      let conflictDetails = null;
+      
       if (availabilityCheck.conflicts && availabilityCheck.conflicts.length > 0) {
         errorMessage = 'The requested time slot conflicts with an existing appointment';
+        conflictDetails = availabilityCheck.conflicts.map(c => ({
+          appointment_id: c.appointment_id,
+          scheduled_start: c.scheduled_start,
+          scheduled_end: c.scheduled_end,
+          status: c.status
+        }));
       } else if (availabilityCheck.doctor_conflicts && availabilityCheck.doctor_conflicts.length > 0) {
-        errorMessage = 'The requested provider has a conflict on this date';
+        const conflicts = availabilityCheck.doctor_conflicts;
+        const conflictTypes = conflicts.map(c => {
+          if (c.is_all_day) {
+            return `All-day ${c.conflict_type} conflict`;
+          } else {
+            return `${c.conflict_type} conflict from ${c.start_time} to ${c.end_time}`;
+          }
+        }).join(', ');
+        
+        errorMessage = `The requested provider has a conflict on this date: ${conflictTypes}`;
+        conflictDetails = conflicts.map(c => ({
+          conflict_id: c.conflict_id,
+          conflict_type: c.conflict_type,
+          is_all_day: c.is_all_day,
+          start_time: c.start_time,
+          end_time: c.end_time,
+          reason: c.reason,
+          conflict_date: c.conflict_date
+        }));
       } else if (availabilityCheck.requires_slots && (!availabilityCheck.available_slots || availabilityCheck.available_slots.length === 0)) {
         errorMessage = 'No available slots found for the requested time. Please ensure availability slots are created for this date.';
       }
+      
+      console.log('❌ Availability check failed:', {
+        errorMessage,
+        conflictDetails,
+        conflictsCount: availabilityCheck.conflicts?.length || 0,
+        doctorConflictsCount: availabilityCheck.doctor_conflicts?.length || 0,
+        requiresSlots: availabilityCheck.requires_slots,
+        availableSlotsCount: availabilityCheck.available_slots?.length || 0
+      });
       
       return res.status(400).json({
         success: false,
         message: errorMessage,
         conflicts: availabilityCheck.conflicts,
         doctor_conflicts: availabilityCheck.doctor_conflicts,
+        conflict_details: conflictDetails,
         requires_slots: availabilityCheck.requires_slots,
         available_slots_count: availabilityCheck.available_slots?.length || 0
       });

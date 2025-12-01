@@ -217,7 +217,6 @@ const AvailabilitySlots = ({ socket }) => {
         console.log('Applying filters to', filtered.length, 'slots');
 
         // Only filter by date if a specific date filter is set
-        // Otherwise, show all slots (including past dates for management purposes)
         if (filters.date) {
             filtered = filtered.filter(slot => {
                 if (!slot.slot_date) return false;
@@ -244,8 +243,20 @@ const AvailabilitySlots = ({ socket }) => {
                 
                 return true;
             });
+        } else {
+            // Default: Only show upcoming slots (from today onwards)
+            // Filter out past dates to show only recent/upcoming dates
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+            
+            filtered = filtered.filter(slot => {
+                if (!slot.slot_date) return false;
+                const slotDate = new Date(slot.slot_date);
+                slotDate.setHours(0, 0, 0, 0);
+                // Only include slots from today onwards
+                return slotDate >= today;
+            });
         }
-        // If no date filters are set, show all slots
 
         // Status filter is now handled by backend, but keep client-side as fallback
         // (in case backend doesn't support it or for additional filtering)

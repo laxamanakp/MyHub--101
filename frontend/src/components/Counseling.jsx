@@ -12,6 +12,7 @@ const Counseling = () => {
   const [facilities, setFacilities] = useState([]);
   const [physicians, setPhysicians] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [userRole, setUserRole] = useState(null);
 
   const [showModal, setShowModal] = useState(false);
   const [showDetailsModal, setShowDetailsModal] = useState(false);
@@ -52,6 +53,21 @@ const Counseling = () => {
     follow_up_date: '',
     follow_up_reason: '',
   });
+
+  // Determine if current user is a patient (for view-only access)
+  useEffect(() => {
+    try {
+      const userStr = localStorage.getItem('user');
+      if (userStr) {
+        const user = JSON.parse(userStr);
+        setUserRole(user.role);
+      }
+    } catch (e) {
+      console.error('Failed to parse user from localStorage in Counseling page:', e);
+    }
+  }, []);
+
+  const isPatient = userRole === 'patient';
 
   // Get auth token
   const getAuthToken = () => {
@@ -431,7 +447,7 @@ const Counseling = () => {
 
   const scheduleFollowUp = (sessionId) => {
     // Navigate to appointments page
-    navigate('/appointments');
+    navigate('/my-appointments');
   };
 
   // Styles matching the screenshots
@@ -798,38 +814,40 @@ const Counseling = () => {
             <h2 style={{ margin: '0 0 5px 0', color: 'white', fontSize: '24px', fontWeight: 'bold' }}>Counseling Sessions</h2>
             <p style={{ margin: 0, color: '#F8F2DE', fontSize: '16px' }}>Manage patient counseling and support sessions</p>
           </div>
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <button
-              onClick={() => setShowModal(true)}
-              style={{
-                padding: '10px 16px',
-                background: '#ECDCBF',
-                color: '#A31D1D',
-                border: 'none',
-                borderRadius: '6px',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-                fontWeight: '500',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px'
-              }}
-              onMouseEnter={(e) => {
-                e.target.style.background = '#F8F2DE';
-                e.target.style.transform = 'translateY(-1px)';
-              }}
-              onMouseLeave={(e) => {
-                e.target.style.background = '#ECDCBF';
-                e.target.style.transform = 'translateY(0)';
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-              </svg>
-              Record Session
-            </button>
-          </div>
+          {!isPatient && (
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button
+                onClick={() => setShowModal(true)}
+                style={{
+                  padding: '10px 16px',
+                  background: '#ECDCBF',
+                  color: '#A31D1D',
+                  border: 'none',
+                  borderRadius: '6px',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s ease',
+                  fontWeight: '500',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '5px'
+                }}
+                onMouseEnter={(e) => {
+                  e.target.style.background = '#F8F2DE';
+                  e.target.style.transform = 'translateY(-1px)';
+                }}
+                onMouseLeave={(e) => {
+                  e.target.style.background = '#ECDCBF';
+                  e.target.style.transform = 'translateY(0)';
+                }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <line x1="12" y1="5" x2="12" y2="19"></line>
+                  <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                Record Session
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -956,8 +974,8 @@ const Counseling = () => {
         )}
       </div>
 
-      {/* Add Session Modal */}
-      {showModal && (
+      {/* Add Session Modal (hidden for patients) */}
+      {showModal && !isPatient && (
         <div style={styles.modalOverlay}>
           <div style={styles.modalContent}>
             <div style={styles.modalHeader}>

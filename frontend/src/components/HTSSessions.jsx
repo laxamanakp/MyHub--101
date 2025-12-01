@@ -398,40 +398,128 @@ const HTSSessions = () => {
     }
   };
 
-  const handleEditSession = (sessionId) => {
-    const session = sessions.find((s) => {
-      const sId = s.hts_id || s.id;
-      return sId === sessionId;
-    });
-    if (session) {
-      // Parse notes if available
-      let notesData = {};
-      try {
-        if (session.notes) {
-          notesData = JSON.parse(session.notes);
-        }
-      } catch (e) {
-        console.error('Error parsing notes:', e);
+  const handleEditSession = async (sessionId) => {
+    try {
+      const token = getAuthToken();
+      if (!token) {
+        alert('Please log in to edit HTS sessions');
+        return;
       }
 
-      setEditSession({
-        hts_id: session.hts_id || session.id,
-        patient_id: session.patient_id,
-        facility_id: session.facility_id,
-        tester_id: session.tester_id,
-        test_date: session.test_date || new Date().toISOString().split('T')[0],
-        test_result: session.test_result,
-        test_type: session.test_type || notesData.session_type || 'Facility-based',
-        pre_test_counseling: session.pre_test_counseling || false,
-        post_test_counseling: session.post_test_counseling || false,
-        linked_to_care: session.linked_to_care || false,
-        care_link_date: session.care_link_date || null,
-        notes: notesData.remarks || session.notes || '',
-        client_type: notesData.client_type || '',
-        consent_given: notesData.consent_given || false,
-        referral_destination: notesData.referral_destination || '',
+      // Fetch the latest session data from the API
+      const response = await fetch(`${API_URL}/hts-sessions/${sessionId}`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
       });
-      setShowEditModal(true);
+
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success && data.session) {
+          const session = data.session;
+          
+          console.log('Fetched session data:', session);
+          
+          // Parse notes if available
+          let notesData = {};
+          try {
+            if (session.notes) {
+              notesData = JSON.parse(session.notes);
+              console.log('Parsed notes data:', notesData);
+            }
+          } catch (e) {
+            console.error('Error parsing notes:', e);
+          }
+
+          // Format date for input field (YYYY-MM-DD)
+          const formatDate = (dateString) => {
+            if (!dateString) {
+              console.log('Date string is empty/null');
+              return '';
+            }
+            console.log('Formatting date:', dateString, typeof dateString);
+            // If already in YYYY-MM-DD format, return as is
+            if (typeof dateString === 'string' && dateString.match(/^\d{4}-\d{2}-\d{2}$/)) {
+              console.log('Date already in correct format');
+              return dateString;
+            }
+            // Try to parse and format
+            try {
+              // Handle Date objects
+              let date;
+              if (dateString instanceof Date) {
+                date = dateString;
+              } else {
+                date = new Date(dateString);
+              }
+              if (!isNaN(date.getTime())) {
+                const formatted = date.toISOString().split('T')[0];
+                console.log('Formatted date:', formatted);
+                return formatted;
+              }
+            } catch (e) {
+              console.error('Error formatting date:', e, dateString);
+            }
+            console.log('Returning empty date string');
+            return '';
+          };
+
+          // Map test_result from database values to frontend values
+          const mapTestResult = (result) => {
+            console.log('Mapping test result:', result, typeof result);
+            if (!result || result === '' || result === null || result === undefined) {
+              console.log('Test result is empty, returning empty string');
+              return '';
+            }
+            const lowerResult = String(result).toLowerCase().trim();
+            console.log('Lower result:', lowerResult);
+            if (lowerResult === 'positive' || lowerResult === 'reactive') {
+              return 'Positive';
+            } else if (lowerResult === 'negative' || lowerResult === 'non-reactive') {
+              return 'Non-reactive';
+            } else if (lowerResult === 'indeterminate') {
+              return 'Indeterminate';
+            }
+            // Return capitalized version if it matches one of our options
+            const capitalized = String(result).charAt(0).toUpperCase() + String(result).slice(1);
+            if (['Positive', 'Reactive', 'Non-reactive', 'Indeterminate'].includes(capitalized)) {
+              return capitalized;
+            }
+            console.log('No match found, returning original:', result);
+            return String(result);
+          };
+
+          const editData = {
+            hts_id: session.hts_id || session.id,
+            patient_id: session.patient_id,
+            facility_id: session.facility_id,
+            tester_id: session.tester_id,
+            test_date: formatDate(session.test_date),
+            test_result: mapTestResult(session.test_result),
+            test_type: session.test_type || notesData.session_type || 'Facility-based',
+            pre_test_counseling: session.pre_test_counseling === 1 || session.pre_test_counseling === true,
+            post_test_counseling: session.post_test_counseling === 1 || session.post_test_counseling === true,
+            linked_to_care: session.linked_to_care === 1 || session.linked_to_care === true,
+            care_link_date: formatDate(session.care_link_date),
+            notes: (notesData.remarks !== null && notesData.remarks !== undefined) ? notesData.remarks : '',
+            client_type: notesData.client_type || '',
+            consent_given: notesData.consent_given === true || notesData.consent_given === 1,
+            referral_destination: notesData.referral_destination || '',
+          };
+
+          console.log('Setting edit session data:', editData);
+          setEditSession(editData);
+          setShowEditModal(true);
+        } else {
+          alert('Failed to load session data');
+        }
+      } else {
+        const error = await response.json();
+        alert(error.message || 'Failed to load session data');
+      }
+    } catch (error) {
+      console.error('Error loading session for edit:', error);
+      alert('Error loading session data');
     }
   };
 
@@ -448,6 +536,20 @@ const HTSSessions = () => {
         setEditLoading(false);
         return;
       }
+
+      // Map test_result from frontend values to database values
+      const mapTestResultToDb = (result) => {
+        if (!result) return '';
+        const lowerResult = result.toLowerCase();
+        if (lowerResult === 'positive' || lowerResult === 'reactive') {
+          return 'positive';
+        } else if (lowerResult === 'negative' || lowerResult === 'non-reactive') {
+          return 'negative';
+        } else if (lowerResult === 'indeterminate') {
+          return 'indeterminate';
+        }
+        return result.toLowerCase();
+      };
 
       // Prepare notes with additional fields
       const notesData = {
@@ -466,7 +568,7 @@ const HTSSessions = () => {
         },
         body: JSON.stringify({
           test_date: editSession.test_date,
-          test_result: editSession.test_result,
+          test_result: mapTestResultToDb(editSession.test_result),
           test_type: editSession.test_type,
           pre_test_counseling: editSession.pre_test_counseling,
           post_test_counseling: editSession.post_test_counseling,
@@ -1515,16 +1617,49 @@ const HTSSessions = () => {
                 </div>
                 <div style={styles.formGroup}>
                   <label style={styles.label} htmlFor="edit_test_type">
-                    Test Type
+                    Session Type
                   </label>
-                  <input
-                    type="text"
+                  <select
                     id="edit_test_type"
                     value={editSession.test_type}
                     onChange={(e) => setEditSession({ ...editSession, test_type: e.target.value })}
-                    style={styles.input}
-                    placeholder="e.g., Facility-based, Community-based"
-                  />
+                    style={styles.select}
+                  >
+                    <option value="Facility-based">Facility-based</option>
+                    <option value="Community-based">Community-based</option>
+                    <option value="Mobile">Mobile</option>
+                    <option value="Home">Home</option>
+                  </select>
+                </div>
+                <div style={styles.formGroup}>
+                  <label style={styles.label} htmlFor="edit_client_type">
+                    Client Type
+                  </label>
+                  <select
+                    id="edit_client_type"
+                    value={editSession.client_type}
+                    onChange={(e) => setEditSession({ ...editSession, client_type: e.target.value })}
+                    style={styles.select}
+                  >
+                    <option value="">Select Type</option>
+                    {clientTypes.map((ct) => (
+                      <option
+                        key={ct.client_type_id || ct.id}
+                        value={ct.client_type_id || ct.id}
+                      >
+                        {ct.type_name || ct.name}
+                      </option>
+                    ))}
+                    <option value="msm">Males Having Sex With Males</option>
+                    <option value="rfsw">Registered Female Sex Worker</option>
+                    <option value="ffsw">Freelance Female Sex Worker</option>
+                    <option value="transgender">Transgender</option>
+                    <option value="drug_users">Drug Users</option>
+                    <option value="pwid">Person Who Inject Drugs (PWID)</option>
+                    <option value="pregnant">Pregnant</option>
+                    <option value="tb_clients">TB Clients</option>
+                    <option value="others">Others</option>
+                  </select>
                 </div>
                 <h4>Pre-Test Counseling</h4>
                 <div style={styles.checkboxGroup}>
@@ -1537,6 +1672,18 @@ const HTSSessions = () => {
                   />
                   <label htmlFor="edit_pre_test_counseling">
                     Pre-test counseling provided
+                  </label>
+                </div>
+                <div style={styles.checkboxGroup}>
+                  <input
+                    type="checkbox"
+                    id="edit_consent_given"
+                    checked={editSession.consent_given}
+                    onChange={(e) => setEditSession({ ...editSession, consent_given: e.target.checked })}
+                    style={styles.checkbox}
+                  />
+                  <label htmlFor="edit_consent_given">
+                    Informed consent obtained
                   </label>
                 </div>
                 <h4>Post-Test</h4>
@@ -1572,8 +1719,23 @@ const HTSSessions = () => {
                     <input
                       type="date"
                       id="edit_care_link_date"
-                      value={editSession.care_link_date || editSession.test_date}
+                      value={editSession.care_link_date || editSession.test_date || ''}
                       onChange={(e) => setEditSession({ ...editSession, care_link_date: e.target.value })}
+                      style={styles.input}
+                    />
+                  </div>
+                )}
+                {editSession.linked_to_care && (
+                  <div style={styles.formGroup}>
+                    <label style={styles.label} htmlFor="edit_referral_destination">
+                      Referral Destination
+                    </label>
+                    <input
+                      type="text"
+                      id="edit_referral_destination"
+                      value={editSession.referral_destination}
+                      onChange={(e) => setEditSession({ ...editSession, referral_destination: e.target.value })}
+                      placeholder="e.g., ART Clinic"
                       style={styles.input}
                     />
                   </div>
@@ -1584,7 +1746,7 @@ const HTSSessions = () => {
                   </label>
                   <textarea
                     id="edit_notes"
-                    value={editSession.notes}
+                    value={editSession.notes || ''}
                     onChange={(e) => setEditSession({ ...editSession, notes: e.target.value })}
                     style={styles.textarea}
                     rows="3"

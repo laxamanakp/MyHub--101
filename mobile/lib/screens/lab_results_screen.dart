@@ -173,6 +173,7 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
     return Card(
       margin: EdgeInsets.only(bottom: 12),
       elevation: 2,
+      color: Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
       ),
@@ -270,7 +271,7 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
               Container(
                 padding: EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Colors.grey[50],
+                  color: backgroundColor,
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
@@ -303,9 +304,15 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
     final groupedResults = _groupResultsByDate(filteredResults);
     
     return Scaffold(
-      backgroundColor: backgroundColor,
+      backgroundColor: Colors.white,
       appBar: AppBar(
-        title: Text('Lab Tests'),
+        title: Text(
+          'Lab Tests',
+          style: TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
         backgroundColor: primaryColor,
         elevation: 0,
         bottom: TabBar(
@@ -472,15 +479,26 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16.0, horizontal: 8.0),
-          child: Text(
-            date,
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
-            ),
+        Container(
+          margin: EdgeInsets.only(bottom: 8),
+          padding: const EdgeInsets.symmetric(vertical: 12.0, horizontal: 16.0),
+          decoration: BoxDecoration(
+            color: backgroundColor,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.calendar_month, size: 18, color: primaryColor),
+              SizedBox(width: 8),
+              Text(
+                date,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: primaryDarkColor,
+                ),
+              ),
+            ],
           ),
         ),
         ...results.map((test) => _buildLabResultCard(test)).toList(),
@@ -503,6 +521,7 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
     return Card(
       margin: EdgeInsets.only(bottom: 12),
       elevation: 2,
+      color: Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
       ),
@@ -583,14 +602,16 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
                     Container(
                       padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                       decoration: BoxDecoration(
-                        color: Colors.grey[100],
+                        color: accentColor.withOpacity(0.2),
                         borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: accentColor.withOpacity(0.4)),
                       ),
                       child: Text(
                         'Ref: $referenceRange',
                         style: TextStyle(
                           fontSize: 12,
-                          color: Colors.grey[700],
+                          color: primaryDarkColor,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ),
@@ -626,19 +647,21 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
-        color: Colors.grey[100],
+        color: accentColor.withOpacity(0.3),
         borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accentColor.withOpacity(0.5), width: 1),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(icon, size: 14, color: Colors.grey[600]),
+          Icon(icon, size: 14, color: primaryColor),
           SizedBox(width: 4),
           Text(
             text,
             style: TextStyle(
               fontSize: 12,
-              color: Colors.grey[700],
+              color: primaryDarkColor,
+              fontWeight: FontWeight.w500,
             ),
           ),
         ],
@@ -721,8 +744,9 @@ class _LabResultsScreenState extends State<LabResultsScreen> with SingleTickerPr
                   Container(
                     padding: EdgeInsets.all(12),
                     decoration: BoxDecoration(
-                      color: Colors.grey[50],
+                      color: backgroundColor,
                       borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: accentColor.withOpacity(0.3)),
                     ),
                     child: Text(
                       test['notes'].toString(),

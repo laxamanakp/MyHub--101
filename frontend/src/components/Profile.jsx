@@ -1373,43 +1373,41 @@ const Profile = () => {
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
-                    <div style={{ flex: 1 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '8px' }}>
-                        <div style={{ fontWeight: 700, fontSize: '24px', color: riskColor }}>
-                          {score.score || score.arpa_risk_score || 'N/A'}
-                        </div>
-                        <div
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      <div style={{ fontWeight: 700, fontSize: '24px', color: riskColor }}>
+                        {score.score || score.arpa_risk_score || 'N/A'}
+                      </div>
+                      {isCurrent && (
+                        <span
                           style={{
-                            padding: '4px 12px',
+                            padding: '4px 8px',
                             borderRadius: '4px',
-                            fontSize: '12px',
+                            fontSize: '11px',
                             fontWeight: 600,
-                            backgroundColor: riskColor,
+                            backgroundColor: '#D84040',
                             color: 'white',
-                            textTransform: 'uppercase',
                           }}
                         >
-                          {riskLevel}
-                        </div>
-                        {isCurrent && (
-                          <span
-                            style={{
-                              padding: '4px 8px',
-                              borderRadius: '4px',
-                              fontSize: '11px',
-                              fontWeight: 600,
-                              backgroundColor: '#D84040',
-                              color: 'white',
-                            }}
-                          >
-                            CURRENT
-                          </span>
-                        )}
-                      </div>
-                      <div style={{ color: '#6c757d', fontSize: '13px' }}>
-                        Calculated: {formatDate(score.calculated_on || score.arpa_last_calculated)}
-                      </div>
+                          CURRENT
+                        </span>
+                      )}
                     </div>
+                    <div
+                      style={{
+                        padding: '4px 12px',
+                        borderRadius: '4px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        backgroundColor: riskColor,
+                        color: 'white',
+                        textTransform: 'uppercase',
+                      }}
+                    >
+                      {riskLevel}
+                    </div>
+                  </div>
+                  <div style={{ color: '#6c757d', fontSize: '13px' }}>
+                    Calculated: {formatDate(score.calculated_on || score.arpa_last_calculated)}
                   </div>
                   
                   {score.recommendations && (
@@ -1590,12 +1588,6 @@ const Profile = () => {
                           })}
                         </div>
                       </details>
-                    </div>
-                  )}
-                  
-                  {score.calculated_by_name && (
-                    <div style={{ color: '#6c757d', fontSize: '12px', marginTop: '10px', fontStyle: 'italic' }}>
-                      Calculated by: {score.calculated_by_name || score.calculated_by_full_name || 'System'}
                     </div>
                   )}
                 </div>

@@ -35,10 +35,24 @@ const ARTRegimenManagement = () => {
   const [showMissedDoseModal, setShowMissedDoseModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [regimenHistory, setRegimenHistory] = useState([]);
+  const [userRole, setUserRole] = useState(null);
 
   // Fetch data from API
   useEffect(() => {
     fetchData();
+  }, []);
+
+  // Get user role (from localStorage)
+  useEffect(() => {
+    try {
+      const userStr = localStorage.getItem('user');
+      if (userStr) {
+        const user = JSON.parse(userStr);
+        setUserRole(user.role || null);
+      }
+    } catch (e) {
+      console.error('Failed to read user role from localStorage', e);
+    }
   }, []);
 
   const fetchData = async () => {

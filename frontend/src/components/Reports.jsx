@@ -46,6 +46,61 @@ const Reports = ({ socket }) => {
     { name: 'Scheduled', value: 0, color: '#1976d2' },
   ]);
 
+  // Chart card layout to match Dashboard admin style
+  const ChartCard = ({ title, subtitle, children, footer }) => (
+    <Paper
+      sx={{
+        p: 3,
+        height: 420,
+        backgroundColor: '#ffffff',
+        borderRadius: '16px',
+        boxShadow: '0 20px 45px rgba(15, 23, 42, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+      }}
+    >
+      <Typography
+        variant="h6"
+        sx={{
+          fontWeight: 700,
+          color: '#1b2559',
+          mb: subtitle ? 0.5 : 2,
+          fontSize: '18px',
+        }}
+      >
+        {title}
+      </Typography>
+      {subtitle && (
+        <Typography
+          variant="body2"
+          sx={{
+            color: '#94a3b8',
+            mb: 2,
+            fontSize: '13px',
+            letterSpacing: 1,
+            textTransform: 'uppercase',
+          }}
+        >
+          {subtitle}
+        </Typography>
+      )}
+      <Box sx={{ flex: 1, minHeight: 0 }}>{children}</Box>
+      {footer && (
+        <Typography
+          variant="body2"
+          sx={{
+            textAlign: 'center',
+            mt: 1.5,
+            color: '#64748b',
+            fontWeight: 600,
+          }}
+        >
+          {footer}
+        </Typography>
+      )}
+    </Paper>
+  );
+
   // Get auth token
   const getAuthToken = () => {
     return localStorage.getItem('token');
@@ -439,355 +494,185 @@ const Reports = ({ socket }) => {
 
         {/* Main Container to prevent overlap */}
         <Container maxWidth="xl" sx={{ position: 'relative', zIndex: 1 }}>
-          {/* System Reports Section - Charts in a single responsive row */}
+          {/* System Reports Section - Charts in a Dashboard-like grid */}
           <Box
             sx={{
-              mb: 4, // Reduced margin for better spacing without divider
-              position: 'relative',
-              zIndex: 1,
+              mb: 4,
+              width: '100%',
+              display: 'grid',
+              gap: 3,
+              gridTemplateColumns: {
+                xs: '1fr',
+                md: 'repeat(2, minmax(0, 1fr))',
+                xl: 'repeat(4, minmax(0, 1fr))',
+              },
             }}
           >
-            <Grid container spacing={3}>
-              {/* Patient Demographics */}
-              <Grid item xs={12} sm={6} lg={3}>
-                <Card
-                  sx={{
-                    height: '100%',
-                    backgroundColor: 'white',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    minHeight: '300px',
-                  }}
-                >
-                  <CardContent
+            <ChartCard title="Patient Demographics" subtitle="By Sex">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={patientDemographicsData}
+                    cx="50%"
+                    cy="50%"
+                    labelLine={false}
+                    label={({ name, value }) => `${name} (${value}%)`}
+                    outerRadius={70}
+                    fill="#8884d8"
+                    dataKey="value"
+                  >
+                    {patientDemographicsData.map((entry, index) => (
+                      <Cell key={`cell-${index}`} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip />
+                </PieChart>
+              </ResponsiveContainer>
+            </ChartCard>
+
+            <ChartCard title="Adherence Trends" subtitle="Last 6 Months">
+              <ResponsiveContainer width="100%" height="100%">
+                {adherenceTrendsData.length > 0 ? (
+                  <LineChart data={adherenceTrendsData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
+                    <XAxis
+                      dataKey="name"
+                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: '#94a3b8' }}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: '#94a3b8' }}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '12px',
+                      }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="value"
+                      stroke="#4caf50"
+                      strokeWidth={2}
+                      dot={{ fill: '#4caf50', r: 4 }}
+                    />
+                  </LineChart>
+                ) : (
+                  <Box
                     sx={{
-                      flexGrow: 1,
                       display: 'flex',
-                      flexDirection: 'column',
-                      p: 3,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      height: '100%',
                     }}
                   >
-                    <Typography
-                      variant="h6"
-                      sx={{
-                        fontWeight: 600,
-                        color: '#333',
-                        mb: 2,
-                        fontSize: '18px',
-                      }}
-                    >
-                      Patient Demographics
-                    </Typography>
-                    <Box
-                      sx={{
-                        flexGrow: 1,
-                        display: 'flex',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <ResponsiveContainer width="100%" height={180}>
-                        <PieChart>
-                          <Pie
-                            data={patientDemographicsData}
-                            cx="50%"
-                            cy="50%"
-                            labelLine={false}
-                            label={({ name, value }) => `${name} (${value}%)`}
-                            outerRadius={60}
-                            fill="#8884d8"
-                            dataKey="value"
-                          >
-                            {patientDemographicsData.map((entry, index) => (
-                              <Cell key={`cell-${index}`} fill={entry.color} />
-                            ))}
-                          </Pie>
-                          <Tooltip />
-                        </PieChart>
-                      </ResponsiveContainer>
-                    </Box>
                     <Typography
                       variant="body2"
-                      sx={{
-                        textAlign: 'center',
-                        mt: 2,
-                        color: '#666',
-                        fontWeight: 600,
-                        fontSize: '14px',
-                      }}
+                      color="text.secondary"
+                      fontSize="14px"
                     >
-                      Total
+                      No adherence data available
                     </Typography>
-                  </CardContent>
-                </Card>
-              </Grid>
+                  </Box>
+                )}
+              </ResponsiveContainer>
+            </ChartCard>
 
-              {/* Adherence Trends */}
-              <Grid item xs={12} sm={6} lg={3}>
-                <Card
-                  sx={{
-                    height: '100%',
-                    backgroundColor: 'white',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    minHeight: '300px',
-                  }}
-                >
-                  <CardContent
+            <ChartCard title="Inventory Levels" subtitle="Top 10 Medications">
+              <ResponsiveContainer width="100%" height="100%">
+                {inventoryLevelsData.length > 0 ? (
+                  <BarChart data={inventoryLevelsData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#e0e0e0" />
+                    <XAxis
+                      dataKey="name"
+                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: '#94a3b8' }}
+                      angle={-45}
+                      textAnchor="end"
+                      height={70}
+                    />
+                    <YAxis
+                      stroke="#94a3b8"
+                      tick={{ fontSize: 12, fill: '#94a3b8' }}
+                    />
+                    <Tooltip
+                      cursor={{ fill: '#f8fafc' }}
+                      contentStyle={{
+                        backgroundColor: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '12px',
+                      }}
+                    />
+                    <Bar dataKey="value" fill="#ff9800" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                ) : (
+                  <Box
                     sx={{
-                      flexGrow: 1,
                       display: 'flex',
-                      flexDirection: 'column',
-                      p: 3,
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      height: '100%',
                     }}
                   >
-                    <Typography
-                      variant="h6"
-                      sx={{
-                        fontWeight: 600,
-                        color: '#333',
-                        mb: 2,
-                        fontSize: '18px',
-                      }}
-                    >
-                      Adherence Trends
-                    </Typography>
-                    <Box
-                      sx={{
-                        flexGrow: 1,
-                        display: 'flex',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <ResponsiveContainer width="100%" height={180}>
-                        {adherenceTrendsData.length > 0 ? (
-                          <LineChart data={adherenceTrendsData}>
-                            <CartesianGrid
-                              strokeDasharray="3 3"
-                              stroke="#e0e0e0"
-                            />
-                            <XAxis dataKey="name" stroke="#666" fontSize={12} />
-                            <YAxis
-                              domain={[0, 100]}
-                              stroke="#666"
-                              fontSize={12}
-                            />
-                            <Tooltip />
-                            <Line
-                              type="monotone"
-                              dataKey="value"
-                              stroke="#4caf50"
-                              strokeWidth={2}
-                              dot={{ fill: '#4caf50', r: 4 }}
-                            />
-                          </LineChart>
-                        ) : (
-                          <Box
-                            sx={{
-                              display: 'flex',
-                              justifyContent: 'center',
-                              alignItems: 'center',
-                              height: '100%',
-                            }}
-                          >
-                            <Typography
-                              variant="body2"
-                              color="text.secondary"
-                              fontSize="14px"
-                            >
-                              No adherence data available
-                            </Typography>
-                          </Box>
-                        )}
-                      </ResponsiveContainer>
-                    </Box>
-                  </CardContent>
-                </Card>
-              </Grid>
-
-              {/* Inventory Levels */}
-              <Grid item xs={12} sm={6} lg={3}>
-                <Card
-                  sx={{
-                    height: '100%',
-                    backgroundColor: 'white',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    minHeight: '300px',
-                  }}
-                >
-                  <CardContent
-                    sx={{
-                      flexGrow: 1,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      p: 3,
-                    }}
-                  >
-                    <Typography
-                      variant="h6"
-                      sx={{
-                        fontWeight: 600,
-                        color: '#333',
-                        mb: 2,
-                        fontSize: '18px',
-                      }}
-                    >
-                      Inventory Levels
-                    </Typography>
-                    <Box
-                      sx={{
-                        flexGrow: 1,
-                        display: 'flex',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <ResponsiveContainer width="100%" height={180}>
-                        {inventoryLevelsData.length > 0 ? (
-                          <BarChart data={inventoryLevelsData}>
-                            <CartesianGrid
-                              strokeDasharray="3 3"
-                              stroke="#e0e0e0"
-                            />
-                            <XAxis
-                              dataKey="name"
-                              stroke="#666"
-                              angle={-45}
-                              textAnchor="end"
-                              height={60}
-                              fontSize={12}
-                            />
-                            <YAxis stroke="#666" fontSize={12} />
-                            <Tooltip />
-                            <Bar dataKey="value" fill="#ff9800" />
-                          </BarChart>
-                        ) : (
-                          <Box
-                            sx={{
-                              display: 'flex',
-                              justifyContent: 'center',
-                              alignItems: 'center',
-                              height: '100%',
-                            }}
-                          >
-                            <Typography
-                              variant="body2"
-                              color="text.secondary"
-                              fontSize="14px"
-                            >
-                              No inventory data available
-                            </Typography>
-                          </Box>
-                        )}
-                      </ResponsiveContainer>
-                    </Box>
-                  </CardContent>
-                </Card>
-              </Grid>
-
-              {/* Appointment Attendance */}
-              <Grid item xs={12} sm={6} lg={3}>
-                <Card
-                  sx={{
-                    height: '100%',
-                    backgroundColor: 'white',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.1)',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    minHeight: '300px',
-                  }}
-                >
-                  <CardContent
-                    sx={{
-                      flexGrow: 1,
-                      display: 'flex',
-                      flexDirection: 'column',
-                      p: 3,
-                    }}
-                  >
-                    <Typography
-                      variant="h6"
-                      sx={{
-                        fontWeight: 600,
-                        color: '#333',
-                        mb: 2,
-                        fontSize: '18px',
-                      }}
-                    >
-                      Appointment Attendance
-                    </Typography>
-                    <Box
-                      sx={{
-                        flexGrow: 1,
-                        display: 'flex',
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <ResponsiveContainer width="100%" height={180}>
-                        {appointmentAttendanceData.length > 0 ? (
-                          <PieChart>
-                            <Pie
-                              data={appointmentAttendanceData}
-                              cx="50%"
-                              cy="50%"
-                              labelLine={false}
-                              label={({ name, value }) => `${name} (${value}%)`}
-                              outerRadius={60}
-                              fill="#8884d8"
-                              dataKey="value"
-                            >
-                              {appointmentAttendanceData.map((entry, index) => (
-                                <Cell key={`cell-${index}`} fill={entry.color} />
-                              ))}
-                            </Pie>
-                            <Tooltip />
-                          </PieChart>
-                        ) : (
-                          <Box
-                            sx={{
-                              display: 'flex',
-                              justifyContent: 'center',
-                              alignItems: 'center',
-                              height: '100%',
-                            }}
-                          >
-                            <Typography
-                              variant="body2"
-                              color="text.secondary"
-                              fontSize="14px"
-                            >
-                              No appointment data available
-                            </Typography>
-                          </Box>
-                        )}
-                      </ResponsiveContainer>
-                    </Box>
                     <Typography
                       variant="body2"
-                      sx={{
-                        textAlign: 'center',
-                        mt: 2,
-                        color: '#666',
-                        fontWeight: 600,
-                        fontSize: '14px',
-                      }}
+                      color="text.secondary"
+                      fontSize="14px"
                     >
-                      Total
+                      No inventory data available
                     </Typography>
-                  </CardContent>
-                </Card>
-              </Grid>
-            </Grid>
+                  </Box>
+                )}
+              </ResponsiveContainer>
+            </ChartCard>
+
+            <ChartCard
+              title="Appointment Attendance"
+              subtitle="Completed vs Scheduled"
+            >
+              <ResponsiveContainer width="100%" height="100%">
+                {appointmentAttendanceData.length > 0 ? (
+                  <PieChart>
+                    <Pie
+                      data={appointmentAttendanceData}
+                      cx="50%"
+                      cy="50%"
+                      innerRadius={50}
+                      outerRadius={80}
+                      labelLine={false}
+                      label={({ name, value }) => `${name} (${value}%)`}
+                      fill="#8884d8"
+                      dataKey="value"
+                    >
+                      {appointmentAttendanceData.map((entry, index) => (
+                        <Cell key={`cell-${index}`} fill={entry.color} />
+                      ))}
+                    </Pie>
+                    <Tooltip />
+                  </PieChart>
+                ) : (
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                      height: '100%',
+                    }}
+                  >
+                    <Typography
+                      variant="body2"
+                      color="text.secondary"
+                      fontSize="14px"
+                    >
+                      No appointment data available
+                    </Typography>
+                  </Box>
+                )}
+              </ResponsiveContainer>
+            </ChartCard>
           </Box>
 
           {/* Report Generation Section - Wrapped in a single card */}
@@ -812,9 +697,9 @@ const Reports = ({ socket }) => {
                 Report Generation
               </Typography>
 
-              <Grid container spacing={3}>
+              <Grid container spacing={3} sx={{ flexWrap: 'nowrap' }}>
                 {/* Patient Statistics */}
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={3}>
                   <Card
                     sx={{
                       height: '100%',
@@ -880,7 +765,7 @@ const Reports = ({ socket }) => {
                 </Grid>
 
                 {/* Adherence Report */}
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={3}>
                   <Card
                     sx={{
                       height: '100%',
@@ -946,7 +831,7 @@ const Reports = ({ socket }) => {
                 </Grid>
 
                 {/* Inventory Report */}
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={3}>
                   <Card
                     sx={{
                       height: '100%',
@@ -1012,7 +897,7 @@ const Reports = ({ socket }) => {
                 </Grid>
 
                 {/* Appointment Report */}
-                <Grid item xs={12} sm={6} md={3}>
+                <Grid item xs={3}>
                   <Card
                     sx={{
                       height: '100%',

@@ -399,6 +399,16 @@ export async function checkAvailabilityForRequest(facility_id, provider_id, sche
     if (provider_id) {
       // Check for conflicts on the requested date
       const conflictDate = slotDate;
+      
+      console.log('🔍 Checking doctor conflicts:', {
+        provider_id,
+        conflictDate,
+        startTime,
+        endTime,
+        scheduled_start: scheduled_start,
+        scheduled_end: scheduled_end
+      });
+      
       const [conflictSlots] = await db.query(`
         SELECT dc.*
         FROM doctor_conflicts dc
@@ -407,7 +417,12 @@ export async function checkAvailabilityForRequest(facility_id, provider_id, sche
           AND (
             dc.is_all_day = TRUE OR
             (dc.start_time IS NULL AND dc.end_time IS NULL) OR
-            (dc.start_time <= ? AND dc.end_time >= ?)
+            (
+              dc.start_time IS NOT NULL 
+              AND dc.end_time IS NOT NULL 
+              AND dc.start_time < ? 
+              AND dc.end_time > ?
+            )
           )
       `, [
         provider_id,
@@ -415,7 +430,20 @@ export async function checkAvailabilityForRequest(facility_id, provider_id, sche
         endTime,
         startTime
       ]);
+      
       doctorConflicts = conflictSlots;
+      
+      console.log('🔍 Doctor conflicts found:', {
+        count: doctorConflicts.length,
+        conflicts: doctorConflicts.map(c => ({
+          conflict_id: c.conflict_id,
+          conflict_type: c.conflict_type,
+          is_all_day: c.is_all_day,
+          start_time: c.start_time,
+          end_time: c.end_time,
+          reason: c.reason
+        }))
+      });
     }
 
     // Check availability slots (respecting locked/blocked status)

@@ -28,6 +28,8 @@ dependencies:
   audioplayers: ^6.0.0
   # Timezone support for scheduling notifications
   timezone: ^0.9.4
+  # HTML rendering for learning modules
+  flutter_html: ^3.0.0-beta.2
 
 
 

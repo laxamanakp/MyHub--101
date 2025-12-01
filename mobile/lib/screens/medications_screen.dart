@@ -1354,57 +1354,59 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
   Widget _buildRefillRequestModal() {
     if (_selectedMedication == null) return SizedBox.shrink();
     
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.9,
-      ),
-      child: Form(
-        key: _refillFormKey,
-        child: Column(
-          children: [
-            // Handle bar
-            Container(
-              margin: EdgeInsets.only(top: 12),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey[300],
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            
-            // Header
-            Padding(
-              padding: EdgeInsets.all(20),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Request Medication Refill',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1A1A1A),
-                    ),
+    return StatefulBuilder(
+      builder: (BuildContext context, StateSetter setModalState) {
+        return Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          ),
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.9,
+          ),
+          child: Form(
+            key: _refillFormKey,
+            child: Column(
+              children: [
+                // Handle bar
+                Container(
+                  margin: EdgeInsets.only(top: 12),
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: Colors.grey[300],
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                  IconButton(
-                    icon: Icon(Icons.close),
-                    onPressed: _closeRefillModal,
+                ),
+                
+                // Header
+                Padding(
+                  padding: EdgeInsets.all(20),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Request Medication Refill',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF1A1A1A),
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(Icons.close),
+                        onPressed: _closeRefillModal,
+                      ),
+                    ],
                   ),
-                ],
-              ),
-            ),
-            Divider(height: 1),
-            
-            // Form content
-            Expanded(
-              child: ListView(
-                padding: EdgeInsets.all(20),
-                children: [
+                ),
+                Divider(height: 1),
+                
+                // Form content
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.all(20),
+                    children: [
                   // Medication name (read-only)
                   TextFormField(
                     initialValue: _selectedMedication!['medication_name'],
@@ -1526,6 +1528,99 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
                   ),
                   SizedBox(height: 16),
                   
+                  // Display box for selected date and time
+                  Container(
+                    margin: EdgeInsets.only(bottom: 16),
+                    padding: EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: (_preferredPickupDate != null || _preferredPickupTime != null)
+                          ? Color(0xFFA31D1D).withOpacity(0.1)
+                          : Colors.grey[100],
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: (_preferredPickupDate != null || _preferredPickupTime != null)
+                            ? Color(0xFFA31D1D).withOpacity(0.3)
+                            : Colors.grey[300]!,
+                        width: 1.5,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.event_available,
+                              color: (_preferredPickupDate != null || _preferredPickupTime != null)
+                                  ? Color(0xFFA31D1D)
+                                  : Colors.grey[600],
+                              size: 20,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              'Selected Pickup Schedule',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: (_preferredPickupDate != null || _preferredPickupTime != null)
+                                    ? Color(0xFFA31D1D)
+                                    : Colors.grey[600],
+                              ),
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: 12),
+                        // Date display
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.calendar_today,
+                              size: 18,
+                              color: _preferredPickupDate != null ? Colors.grey[700] : Colors.grey[400],
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _preferredPickupDate != null
+                                    ? DateFormat('EEEE, MMMM dd, yyyy').format(_preferredPickupDate!)
+                                    : 'No date selected',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: _preferredPickupDate != null ? Colors.black87 : Colors.grey[500],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        SizedBox(height: 8),
+                        // Time display
+                        Row(
+                          children: [
+                            Icon(
+                              Icons.access_time,
+                              size: 18,
+                              color: _preferredPickupTime != null ? Colors.grey[700] : Colors.grey[400],
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _preferredPickupTime != null
+                                    ? _preferredPickupTime!.format(context)
+                                    : 'No time selected',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: _preferredPickupTime != null ? Colors.black87 : Colors.grey[500],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  
                   // Preferred pickup date - Match appointments screen style
                   ListTile(
                     contentPadding: EdgeInsets.symmetric(horizontal: 0, vertical: 4),
@@ -1563,6 +1658,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
                         setState(() {
                           _preferredPickupDate = date;
                         });
+                        setModalState(() {}); // Trigger modal rebuild
                       }
                     },
                   ),
@@ -1617,6 +1713,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
                           setState(() {
                             _preferredPickupTime = time;
                           });
+                          setModalState(() {}); // Trigger modal rebuild
                         }
                       }
                     },
@@ -1732,6 +1829,8 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
           ],
         ),
       ),
+        );
+      },
     );
   }
 

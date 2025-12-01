@@ -203,12 +203,12 @@ router.post('/', authenticateToken, async (req, res) => {
   try {
     await connection.beginTransaction();
 
-    // Check permissions - physicians, nurses, and admins can create orders
-    if (!['admin', 'physician', 'nurse'].includes(req.user.role)) {
+    // Check permissions - physicians, nurses, admins, and lab personnel can create orders
+    if (!['admin', 'physician', 'nurse', 'lab_personnel'].includes(req.user.role)) {
       await connection.rollback();
       return res.status(403).json({
         success: false,
-        message: 'Access denied. Only administrators, physicians, and nurses can create lab orders.',
+        message: 'Access denied. Only administrators, physicians, nurses, and lab personnel can create lab orders.',
       });
     }
 

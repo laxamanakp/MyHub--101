@@ -138,14 +138,35 @@ const LabTests = () => {
   const fetchPatients = async () => {
     try {
       const token = getAuthToken();
-      if (!token) return;
+      if (!token) {
+        console.warn('No auth token available for fetching patients');
+        return;
+      }
+
+      // Check if user has permission to fetch patients
+      // admin, physician, nurse, case_manager, and lab_personnel can access /api/patients
+      const allowedRoles = ['admin', 'physician', 'nurse', 'case_manager', 'lab_personnel'];
+      if (userRole && !allowedRoles.includes(userRole)) {
+        console.log(`User role '${userRole}' does not have permission to fetch patients`);
+        setPatients([]);
+        return;
+      }
 
       const response = await fetch(`${API_BASE_URL}/patients?status=active`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
+        // Handle 403 (Forbidden) gracefully - user doesn't have permission
+        if (response.status === 403) {
+          console.warn('Access denied: User does not have permission to fetch patients');
+          setPatients([]);
+          // Don't show error toast for permission issues - it's expected for some roles
+          return;
+        }
+        // For other errors, throw to be caught below
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
       }
 
       const data = await response.json();
@@ -160,8 +181,16 @@ const LabTests = () => {
       }
 
       setPatients(patientsArray);
+      console.log('Fetched patients:', patientsArray.length);
     } catch (error) {
       console.error('Error fetching patients:', error);
+      // Only show toast for unexpected errors, not permission errors
+      if (!error.message.includes('403') && !error.message.includes('Forbidden')) {
+        setToast({
+          message: `Failed to load patients: ${error.message}`,
+          type: 'error',
+        });
+      }
     }
   };
 
@@ -433,7 +462,7 @@ const LabTests = () => {
 
   // Modal states
   const [showModal, setShowModal] = useState(false);
-  const [modalType, setModalType] = useState('addResult'); // 'addResult', 'addOrder', 'viewResult', 'editResult', 'uploadFile'
+  const [modalType, setModalType] = useState('addResult'); // 'addResult', 'addOrder', 'viewResult', 'editResult', 'editOrder', 'viewOrder', 'uploadFile', 'addFile'
   const [selectedItem, setSelectedItem] = useState(null);
 
   // Form state
@@ -757,6 +786,20 @@ const LabTests = () => {
     setModalType(type);
     setSelectedItem(item);
 
+    // Ensure patients are fetched when opening addOrder or addResult modals
+    // Only fetch if user has permission (admin, physician, nurse, case_manager, lab_personnel)
+    if ((type === 'addOrder' || type === 'addResult') && userRole !== 'patient') {
+      const allowedRoles = ['admin', 'physician', 'nurse', 'case_manager', 'lab_personnel'];
+      if (userRole && allowedRoles.includes(userRole) && patients.length === 0) {
+        fetchPatients();
+      }
+    }
+
+    // Ensure lab results are fetched when opening addFile modal
+    if (type === 'addFile' && testResults.length === 0) {
+      fetchLabResults();
+    }
+
     if (type === 'editResult' && item) {
       setNewTest({
         order_id: item.order_id || '',
@@ -772,9 +815,25 @@ const LabTests = () => {
         reference_range_text: item.reference_range_text || '',
         notes: item.notes || '',
       });
+    } else if (type === 'editOrder' && item) {
+      setNewOrder({
+        patient_id: item.patient_id || '',
+        test_panel: item.testName || item.test_panel || '',
+        order_date: item.order_date || item.date || '',
+        facility_id: item.facility_id || '',
+        status: item.status || 'ordered',
+        priority: item.priority || 'routine',
+        collection_date: item.collection_date || '',
+        notes: item.notes || '',
+      });
     } else if (type === 'uploadFile' && item) {
       setNewFile({
         result_id: item.result_id || item.id,
+        file: null,
+      });
+    } else if (type === 'addFile') {
+      setNewFile({
+        result_id: '',
         file: null,
       });
     }
@@ -1075,6 +1134,120 @@ const LabTests = () => {
       console.error('Error updating lab result:', error);
       setToast({
         message: `Failed to update lab result: ${error.message}`,
+        type: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Update order function
+  const updateOrder = async (e) => {
+    e.preventDefault();
+    if (!selectedItem) return;
+
+    try {
+      setLoading(true);
+      const token = getAuthToken();
+      if (!token) {
+        setToast({
+          message: 'Please login to update lab orders',
+          type: 'error',
+        });
+        return;
+      }
+
+      const orderId = selectedItem.order_id || selectedItem.id;
+
+      const response = await fetch(`${API_BASE_URL}/lab-orders/${orderId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: newOrder.status,
+          priority: newOrder.priority,
+          collection_date: newOrder.collection_date || null,
+          notes: newOrder.notes || null,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Failed to update lab order');
+      }
+
+      if (data.success) {
+        setToast({
+          message: 'Lab order updated successfully',
+          type: 'success',
+        });
+        resetOrderForm();
+        setShowModal(false);
+        fetchLabOrders(); // Refresh the list
+      } else {
+        throw new Error(data.message || 'Failed to update lab order');
+      }
+    } catch (error) {
+      console.error('Error updating lab order:', error);
+      setToast({
+        message: `Failed to update lab order: ${error.message}`,
+        type: 'error',
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Quick status update function
+  const quickUpdateOrderStatus = async (orderId, newStatus) => {
+    if (!window.confirm(`Are you sure you want to mark this order as "${newStatus.replace('_', ' ')}"?`)) {
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const token = getAuthToken();
+      if (!token) {
+        setToast({
+          message: 'Please login to update lab orders',
+          type: 'error',
+        });
+        return;
+      }
+
+      const response = await fetch(`${API_BASE_URL}/lab-orders/${orderId}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: newStatus,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Failed to update lab order status');
+      }
+
+      if (data.success) {
+        setToast({
+          message: `Lab order marked as "${newStatus.replace('_', ' ')}" successfully`,
+          type: 'success',
+        });
+        fetchLabOrders(); // Refresh the list
+      } else {
+        throw new Error(data.message || 'Failed to update lab order status');
+      }
+    } catch (error) {
+      console.error('Error updating lab order status:', error);
+      setToast({
+        message: `Failed to update lab order: ${error.message}`,
         type: 'error',
       });
     } finally {
@@ -1700,23 +1873,19 @@ const LabTests = () => {
             <table style={styles.table}>
               <thead>
                 <tr>
-                  {userRole !== 'patient' && (
-                    <th style={styles.tableHeaderCell}>PATIENT</th>
-                  )}
+                  <th style={styles.tableHeaderCell}>PATIENT</th>
                   <th style={styles.tableHeaderCell}>TEST NAME</th>
                   <th style={styles.tableHeaderCell}>RESULT</th>
                   <th style={styles.tableHeaderCell}>DATE</th>
                   <th style={styles.tableHeaderCell}>STATUS</th>
                   <th style={styles.tableHeaderCell}>PRIORITY</th>
-                  {userRole !== 'patient' && (
-                    <th style={styles.tableHeaderCell}>ACTIONS</th>
-                  )}
+                  <th style={styles.tableHeaderCell}>ACTIONS</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={userRole === 'patient' ? 6 : 7} style={styles.tableCell}>
+                    <td colSpan={7} style={styles.tableCell}>
                       <div style={styles.emptyState}>
                         <div style={styles.emptyStateText}>
                           Loading lab results...
@@ -1726,7 +1895,7 @@ const LabTests = () => {
                   </tr>
                 ) : filteredResults.length === 0 ? (
                   <tr>
-                    <td colSpan={userRole === 'patient' ? 6 : 7} style={styles.tableCell}>
+                    <td colSpan={7} style={styles.tableCell}>
                       <div style={styles.emptyState}>
                         <div style={styles.emptyStateIcon}>📋</div>
                         <div style={styles.emptyStateText}>
@@ -1794,7 +1963,7 @@ const LabTests = () => {
                           >
                             View
                           </button>
-                          {userRole !== 'patient' && (
+                          {userRole === 'lab_personnel' && (
                             <>
                               <button
                                 style={{
@@ -1916,25 +2085,19 @@ const LabTests = () => {
             <table style={styles.table}>
               <thead>
                 <tr>
-                  {userRole !== 'patient' && (
-                    <th style={styles.tableHeaderCell}>PATIENT</th>
-                  )}
+                  <th style={styles.tableHeaderCell}>PATIENT</th>
                   <th style={styles.tableHeaderCell}>TEST NAME</th>
                   <th style={styles.tableHeaderCell}>DATE</th>
                   <th style={styles.tableHeaderCell}>STATUS</th>
                   <th style={styles.tableHeaderCell}>PRIORITY</th>
-                  {userRole !== 'patient' && (
-                    <th style={styles.tableHeaderCell}>ORDERED BY</th>
-                  )}
-                  {userRole !== 'patient' && (
-                    <th style={styles.tableHeaderCell}>ACTIONS</th>
-                  )}
+                  <th style={styles.tableHeaderCell}>ORDERED BY</th>
+                  <th style={styles.tableHeaderCell}>ACTIONS</th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
                   <tr>
-                    <td colSpan={userRole === 'patient' ? 4 : 7} style={styles.tableCell}>
+                    <td colSpan={7} style={styles.tableCell}>
                       <div style={styles.emptyState}>
                         <div style={styles.emptyStateText}>
                           Loading lab orders...
@@ -1944,7 +2107,7 @@ const LabTests = () => {
                   </tr>
                 ) : filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={userRole === 'patient' ? 4 : 7} style={styles.tableCell}>
+                    <td colSpan={7} style={styles.tableCell}>
                       <div style={styles.emptyState}>
                         <div style={styles.emptyStateIcon}>📋</div>
                         <div style={styles.emptyStateText}>
@@ -2022,40 +2185,123 @@ const LabTests = () => {
                           >
                             View
                           </button>
-                          <button
-                            style={{
-                              ...styles.actionButton,
-                              ...styles.deleteButton,
-                              opacity: deletingFiles.has(
+                          {userRole === 'lab_personnel' && order.status !== 'completed' && order.status !== 'cancelled' && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                ...styles.editButton,
+                              }}
+                              onClick={() => openModal('editOrder', order)}
+                              onMouseEnter={(e) =>
+                                (e.target.style.background = '#F8F2DE')
+                              }
+                              onMouseLeave={(e) =>
+                                (e.target.style.background = '#ECDCBF')
+                              }
+                            >
+                              Edit
+                            </button>
+                          )}
+                          {userRole === 'lab_personnel' && order.status === 'ordered' && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                backgroundColor: '#17a2b8',
+                                color: 'white',
+                                fontSize: '11px',
+                                padding: '4px 6px',
+                              }}
+                              onClick={() =>
+                                quickUpdateOrderStatus(
+                                  order.order_id || order.id,
+                                  'collected'
+                                )
+                              }
+                              disabled={loading}
+                              title="Mark as Collected"
+                            >
+                              Collected
+                            </button>
+                          )}
+                          {userRole === 'lab_personnel' && order.status === 'collected' && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                backgroundColor: '#ffc107',
+                                color: '#212529',
+                                fontSize: '11px',
+                                padding: '4px 6px',
+                              }}
+                              onClick={() =>
+                                quickUpdateOrderStatus(
+                                  order.order_id || order.id,
+                                  'in_progress'
+                                )
+                              }
+                              disabled={loading}
+                              title="Mark as In Progress"
+                            >
+                              In Progress
+                            </button>
+                          )}
+                          {userRole === 'lab_personnel' && (order.status === 'in_progress' ||
+                            order.status === 'collected') && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                backgroundColor: '#28a745',
+                                color: 'white',
+                                fontSize: '11px',
+                                padding: '4px 6px',
+                              }}
+                              onClick={() =>
+                                quickUpdateOrderStatus(
+                                  order.order_id || order.id,
+                                  'completed'
+                                )
+                              }
+                              disabled={loading}
+                              title="Mark as Completed"
+                            >
+                              Complete
+                            </button>
+                          )}
+                          {userRole === 'lab_personnel' && (
+                            <button
+                              style={{
+                                ...styles.actionButton,
+                                ...styles.deleteButton,
+                                opacity: deletingFiles.has(
+                                  order.order_id || order.id
+                                )
+                                  ? 0.5
+                                  : 1,
+                                cursor: deletingFiles.has(
+                                  order.order_id || order.id
+                                )
+                                  ? 'not-allowed'
+                                  : 'pointer',
+                              }}
+                              onClick={() =>
+                                deleteOrder(order.order_id || order.id)
+                              }
+                              disabled={deletingFiles.has(
                                 order.order_id || order.id
-                              )
-                                ? 0.5
-                                : 1,
-                              cursor: deletingFiles.has(
-                                order.order_id || order.id
-                              )
-                                ? 'not-allowed'
-                                : 'pointer',
-                            }}
-                            onClick={() =>
-                              deleteOrder(order.order_id || order.id)
-                            }
-                            disabled={deletingFiles.has(
-                              order.order_id || order.id
-                            )}
-                            onMouseEnter={(e) =>
-                              !deletingFiles.has(order.order_id || order.id) &&
-                              (e.target.style.background = '#D84040')
-                            }
-                            onMouseLeave={(e) =>
-                              !deletingFiles.has(order.order_id || order.id) &&
-                              (e.target.style.background = '#A31D1D')
-                            }
-                          >
-                            {deletingFiles.has(order.order_id || order.id)
-                              ? 'Deleting...'
-                              : 'Delete'}
-                          </button>
+                              )}
+                              onMouseEnter={(e) =>
+                                !deletingFiles.has(order.order_id || order.id) &&
+                                (e.target.style.background = '#D84040')
+                              }
+                              onMouseLeave={(e) =>
+                                !deletingFiles.has(order.order_id || order.id) &&
+                                (e.target.style.background = '#A31D1D')
+                              }
+                            >
+                              {deletingFiles.has(order.order_id || order.id)
+                                ? 'Deleting...'
+                                : 'Delete'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -2071,6 +2317,16 @@ const LabTests = () => {
           <>
             <div style={styles.cardHeader}>
               <h1 style={styles.cardTitle}>Laboratory Files</h1>
+              {userRole === 'lab_personnel' && (
+                <button
+                  style={styles.addButton}
+                  onClick={() => openModal('addFile')}
+                  onMouseEnter={(e) => (e.target.style.background = '#F8F2DE')}
+                  onMouseLeave={(e) => (e.target.style.background = '#ECDCBF')}
+                >
+                  Upload File
+                </button>
+              )}
             </div>
 
             <table style={styles.table}>
@@ -2141,17 +2397,18 @@ const LabTests = () => {
                         </td>
                         <td style={styles.tableCell}>
                           <div style={styles.actionsCell}>
-                            <button
-                              style={{
-                                ...styles.actionButton,
-                                ...styles.viewButton,
-                              }}
-                              onMouseEnter={(e) =>
-                                (e.target.style.background = '#A31D1D')
-                              }
-                              onMouseLeave={(e) =>
-                                (e.target.style.background = '#D84040')
-                              }
+                            {userRole !== 'patient' && (
+                              <button
+                                style={{
+                                  ...styles.actionButton,
+                                  ...styles.viewButton,
+                                }}
+                                onMouseEnter={(e) =>
+                                  (e.target.style.background = '#A31D1D')
+                                }
+                                onMouseLeave={(e) =>
+                                  (e.target.style.background = '#D84040')
+                                }
                               onClick={async () => {
                                 try {
                                   const token = getAuthToken();
@@ -2172,8 +2429,21 @@ const LabTests = () => {
                                     }
                                   );
 
+                                  // Check if response is JSON (error) or binary (file)
+                                  const contentType = response.headers.get('content-type');
+                                  
                                   if (!response.ok) {
-                                    throw new Error('Failed to download file');
+                                    // Try to parse error message
+                                    let errorMessage = 'Failed to download file';
+                                    if (contentType && contentType.includes('application/json')) {
+                                      try {
+                                        const errorData = await response.json();
+                                        errorMessage = errorData.message || errorMessage;
+                                      } catch (e) {
+                                        // If JSON parsing fails, use default message
+                                      }
+                                    }
+                                    throw new Error(errorMessage);
                                   }
 
                                   // Get filename from Content-Disposition header or use file name
@@ -2186,17 +2456,25 @@ const LabTests = () => {
                                   if (contentDisposition) {
                                     const filenameMatch =
                                       contentDisposition.match(
-                                        /filename="?(.+)"?/i
+                                        /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/
                                       );
-                                    if (filenameMatch) {
+                                    if (filenameMatch && filenameMatch[1]) {
                                       filename = decodeURIComponent(
-                                        filenameMatch[1]
+                                        filenameMatch[1].replace(/['"]/g, '')
                                       );
                                     }
                                   }
 
                                   // Create blob and download
                                   const blob = await response.blob();
+                                  
+                                  // Check if blob is actually an error JSON
+                                  if (blob.type && blob.type.includes('application/json')) {
+                                    const text = await blob.text();
+                                    const errorData = JSON.parse(text);
+                                    throw new Error(errorData.message || 'Failed to download file');
+                                  }
+                                  
                                   const url = window.URL.createObjectURL(blob);
                                   const a = document.createElement('a');
                                   a.href = url;
@@ -2205,6 +2483,11 @@ const LabTests = () => {
                                   a.click();
                                   window.URL.revokeObjectURL(url);
                                   document.body.removeChild(a);
+                                  
+                                  setToast({
+                                    message: 'File downloaded successfully',
+                                    type: 'success',
+                                  });
                                 } catch (error) {
                                   console.error(
                                     'Error downloading file:',
@@ -2216,29 +2499,32 @@ const LabTests = () => {
                                   });
                                 }
                               }}
-                            >
-                              Download
-                            </button>
-                            <button
-                              style={{
-                                ...styles.actionButton,
-                                ...styles.deleteButton,
-                                opacity: isDeleting ? 0.5 : 1,
-                                cursor: isDeleting ? 'not-allowed' : 'pointer',
-                              }}
-                              onClick={() => deleteFile(fileId)}
-                              disabled={isDeleting}
-                              onMouseEnter={(e) =>
-                                !isDeleting &&
-                                (e.target.style.background = '#D84040')
-                              }
-                              onMouseLeave={(e) =>
-                                !isDeleting &&
-                                (e.target.style.background = '#A31D1D')
-                              }
-                            >
-                              {isDeleting ? 'Deleting...' : 'Delete'}
-                            </button>
+                              >
+                                Download
+                              </button>
+                            )}
+                            {userRole === 'lab_personnel' && (
+                              <button
+                                style={{
+                                  ...styles.actionButton,
+                                  ...styles.deleteButton,
+                                  opacity: isDeleting ? 0.5 : 1,
+                                  cursor: isDeleting ? 'not-allowed' : 'pointer',
+                                }}
+                                onClick={() => deleteFile(fileId)}
+                                disabled={isDeleting}
+                                onMouseEnter={(e) =>
+                                  !isDeleting &&
+                                  (e.target.style.background = '#D84040')
+                                }
+                                onMouseLeave={(e) =>
+                                  !isDeleting &&
+                                  (e.target.style.background = '#A31D1D')
+                                }
+                              >
+                                {isDeleting ? 'Deleting...' : 'Delete'}
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -2261,8 +2547,10 @@ const LabTests = () => {
                 {modalType === 'addOrder' && 'Add Lab Order'}
                 {modalType === 'viewResult' && 'View Test Result'}
                 {modalType === 'editResult' && 'Edit Test Result'}
+                {modalType === 'editOrder' && 'Edit Lab Order'}
                 {modalType === 'viewOrder' && 'View Lab Order'}
                 {modalType === 'uploadFile' && 'Upload File'}
+                {modalType === 'addFile' && 'Upload Lab File'}
               </h2>
               <button style={styles.closeButton} onClick={closeModal}>
                 ×
@@ -2752,6 +3040,129 @@ const LabTests = () => {
               </form>
             )}
 
+            {/* Edit Order Form */}
+            {modalType === 'editOrder' && selectedItem && (
+              <form style={styles.form} onSubmit={updateOrder}>
+                <div style={styles.formRow}>
+                  <div style={styles.formGroup}>
+                    <label style={styles.label}>Patient</label>
+                    <input
+                      type="text"
+                      value={selectedItem.patient || 'Unknown'}
+                      readOnly
+                      style={{ ...styles.input, backgroundColor: '#f8f9fa' }}
+                    />
+                  </div>
+                  <div style={styles.formGroup}>
+                    <label style={styles.label}>Test Panel</label>
+                    <input
+                      type="text"
+                      value={selectedItem.testName || selectedItem.test_panel || 'Unknown'}
+                      readOnly
+                      style={{ ...styles.input, backgroundColor: '#f8f9fa' }}
+                    />
+                  </div>
+                </div>
+
+                <div style={styles.formRow}>
+                  <div style={styles.formGroup}>
+                    <label style={styles.label} htmlFor="collection_date">
+                      Collection Date
+                    </label>
+                    <input
+                      type="date"
+                      id="collection_date"
+                      name="collection_date"
+                      value={newOrder.collection_date}
+                      onChange={(e) => handleInputChange(e, 'order')}
+                      style={styles.input}
+                    />
+                  </div>
+                  <div style={styles.formGroup}>
+                    <label style={styles.label} htmlFor="priority">
+                      Priority *
+                    </label>
+                    <select
+                      id="priority"
+                      name="priority"
+                      value={newOrder.priority}
+                      onChange={(e) => handleInputChange(e, 'order')}
+                      style={styles.select}
+                      required
+                    >
+                      <option value="routine">Routine</option>
+                      <option value="urgent">Urgent</option>
+                      <option value="stat">STAT</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div style={styles.formGroup}>
+                  <label style={styles.label} htmlFor="status">
+                    Status *
+                  </label>
+                  <select
+                    id="status"
+                    name="status"
+                    value={newOrder.status}
+                    onChange={(e) => handleInputChange(e, 'order')}
+                    style={styles.select}
+                    required
+                  >
+                    <option value="ordered">Ordered</option>
+                    <option value="collected">Collected</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="completed">Completed</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+
+                <div style={styles.formGroup}>
+                  <label style={styles.label} htmlFor="notes">
+                    Notes
+                  </label>
+                  <textarea
+                    id="notes"
+                    name="notes"
+                    value={newOrder.notes}
+                    onChange={(e) => handleInputChange(e, 'order')}
+                    placeholder="Additional notes about the lab order"
+                    style={styles.textarea}
+                  />
+                </div>
+
+                <div style={styles.modalActions}>
+                  <button
+                    type="button"
+                    style={styles.cancelButton}
+                    onClick={closeModal}
+                    disabled={loading}
+                    onMouseEnter={(e) =>
+                      (e.target.style.background = '#F8F2DE')
+                    }
+                    onMouseLeave={(e) =>
+                      (e.target.style.background = '#ECDCBF')
+                    }
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    style={styles.updateButton}
+                    disabled={loading}
+                    onMouseEnter={(e) =>
+                      (e.target.style.background = '#A31D1D')
+                    }
+                    onMouseLeave={(e) =>
+                      (e.target.style.background = '#D84040')
+                    }
+                  >
+                    {loading ? 'Updating...' : 'Update Order'}
+                  </button>
+                </div>
+              </form>
+            )}
+
             {/* View Result Modal */}
             {modalType === 'viewResult' && selectedItem && (
               <div style={styles.form}>
@@ -2973,7 +3384,7 @@ const LabTests = () => {
               </div>
             )}
 
-            {/* Upload File Modal */}
+            {/* Upload File Modal (from result) */}
             {modalType === 'uploadFile' && selectedItem && (
               <form style={styles.form} onSubmit={handleSubmitFile}>
                 <div style={styles.formGroup}>
@@ -3035,6 +3446,91 @@ const LabTests = () => {
                     type="submit"
                     style={styles.submitButton}
                     disabled={loading || !newFile.file}
+                    onMouseEnter={(e) =>
+                      (e.target.style.background = '#A31D1D')
+                    }
+                    onMouseLeave={(e) =>
+                      (e.target.style.background = '#D84040')
+                    }
+                  >
+                    {loading ? 'Uploading...' : 'Upload File'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Add File Modal (from Lab Files tab) */}
+            {modalType === 'addFile' && (
+              <form style={styles.form} onSubmit={handleSubmitFile}>
+                <div style={styles.formGroup}>
+                  <label style={styles.label} htmlFor="result_id">
+                    Lab Result * (Select result to attach file)
+                  </label>
+                  <select
+                    id="result_id"
+                    name="result_id"
+                    value={newFile.result_id}
+                    onChange={(e) => handleInputChange(e, 'file')}
+                    style={styles.select}
+                    required
+                  >
+                    <option value="">Select Lab Result</option>
+                    {testResults.map((result) => (
+                      <option
+                        key={result.result_id || result.id}
+                        value={result.result_id || result.id}
+                      >
+                        {result.patient || 'Unknown'} - {result.testName || result.test_name || 'Unknown Test'} ({result.date || 'No date'})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div style={styles.formGroup}>
+                  <label style={styles.label} htmlFor="file">
+                    File *
+                  </label>
+                  <input
+                    type="file"
+                    id="file"
+                    onChange={handleFileChange}
+                    style={styles.input}
+                    required
+                    accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.txt"
+                  />
+                  {newFile.file && (
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        fontSize: '12px',
+                        color: '#6c757d',
+                      }}
+                    >
+                      Selected: {newFile.file.name} (
+                      {(newFile.file.size / 1024).toFixed(2)} KB)
+                    </div>
+                  )}
+                </div>
+
+                <div style={styles.modalActions}>
+                  <button
+                    type="button"
+                    style={styles.cancelButton}
+                    onClick={closeModal}
+                    disabled={loading}
+                    onMouseEnter={(e) =>
+                      (e.target.style.background = '#F8F2DE')
+                    }
+                    onMouseLeave={(e) =>
+                      (e.target.style.background = '#ECDCBF')
+                    }
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    style={styles.submitButton}
+                    disabled={loading || !newFile.file || !newFile.result_id}
                     onMouseEnter={(e) =>
                       (e.target.style.background = '#A31D1D')
                     }

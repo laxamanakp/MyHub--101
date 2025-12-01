@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Search, Plus, Edit, Save, X, Trash2, Building, Users, MapPin, AlertCircle, Check } from 'lucide-react';
 
 const API_BASE_URL = 'http://localhost:5000/api';
@@ -20,6 +20,7 @@ const UserFacilityAssignments = () => {
     facility_id: '',
     is_primary: false,
   });
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
     fetchAssignments();
@@ -33,6 +34,28 @@ const UserFacilityAssignments = () => {
       return () => clearTimeout(timer);
     }
   }, [toast]);
+
+  const isDuplicateSelection = useMemo(() => {
+    if (!formData.user_id || !formData.facility_id) {
+      return false;
+    }
+
+    return assignments.some((assignment) => {
+      if (editingAssignment && assignment.assignment_id === editingAssignment.assignment_id) {
+        return false;
+      }
+      return (
+        String(assignment.user_id) === String(formData.user_id) &&
+        String(assignment.facility_id) === String(formData.facility_id)
+      );
+    });
+  }, [assignments, formData.user_id, formData.facility_id, editingAssignment]);
+
+  useEffect(() => {
+    if (formError && !isDuplicateSelection) {
+      setFormError('');
+    }
+  }, [formError, isDuplicateSelection]);
 
   const fetchAssignments = async () => {
     try {
@@ -148,6 +171,7 @@ const UserFacilityAssignments = () => {
         is_primary: false,
       });
     }
+    setFormError('');
     setShowModal(true);
   };
 
@@ -159,11 +183,18 @@ const UserFacilityAssignments = () => {
       facility_id: '',
       is_primary: false,
     });
+    setFormError('');
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     try {
+      setFormError('');
+      if (isDuplicateSelection) {
+        setFormError('This user is already assigned to the selected facility.');
+        return;
+      }
+
       const token = localStorage.getItem('token');
       const url = editingAssignment
         ? `${API_BASE_URL}/user-facility-assignments/${editingAssignment.assignment_id}`
@@ -196,6 +227,7 @@ const UserFacilityAssignments = () => {
       }
     } catch (error) {
       console.error('Error saving assignment:', error);
+      setFormError(error.message || 'Failed to save assignment');
       setToast({
         message: 'Failed to save assignment: ' + error.message,
         type: 'error',
@@ -648,6 +680,26 @@ const UserFacilityAssignments = () => {
                 </p>
               </div>
 
+              {(formError || isDuplicateSelection) && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    padding: '10px 12px',
+                    borderRadius: '6px',
+                    background: '#fff5f5',
+                    color: '#dc3545',
+                    fontSize: '13px',
+                    marginBottom: '16px',
+                    border: '1px solid #f1b0b7',
+                  }}
+                >
+                  <AlertCircle size={16} />
+                  <span>{formError || 'This user is already assigned to the selected facility.'}</span>
+                </div>
+              )}
+
               <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
@@ -666,13 +718,15 @@ const UserFacilityAssignments = () => {
                 </button>
                 <button
                   type="submit"
+                  disabled={isDuplicateSelection}
                   style={{
                     padding: '10px 20px',
                     background: '#D84040',
                     color: 'white',
                     border: 'none',
                     borderRadius: '6px',
-                    cursor: 'pointer',
+                    cursor: isDuplicateSelection ? 'not-allowed' : 'pointer',
+                    opacity: isDuplicateSelection ? 0.7 : 1,
                     fontSize: '14px',
                     fontWeight: 500,
                     display: 'flex',

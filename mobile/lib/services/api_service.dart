@@ -1324,5 +1324,89 @@ class ApiService {
       return {'success': false, 'message': 'Connection error: ${e.toString()}'};
     }
   }
+
+  // Get current ARPA score for a patient
+  static Future<Map<String, dynamic>> getARPAScore(String patientId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.get(
+        Uri.parse('$baseUrl/arpa/patient/$patientId'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true) {
+          return {'success': true, 'data': data['data']};
+        }
+        return {'success': false, 'message': data['message'] ?? 'No ARPA score available'};
+      }
+      
+      String errorMessage = 'Failed to fetch ARPA score';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Get ARPA score history for a patient
+  static Future<Map<String, dynamic>> getARPAHistory(String patientId, {int limit = 10}) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.get(
+        Uri.parse('$baseUrl/arpa/patient/$patientId/history?limit=$limit'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true) {
+          return {'success': true, 'data': data['data'] ?? []};
+        }
+        return {'success': false, 'message': data['message'] ?? 'Failed to fetch ARPA history'};
+      }
+      
+      String errorMessage = 'Failed to fetch ARPA history';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+
+  // Manually calculate ARPA score (staff only)
+  static Future<Map<String, dynamic>> calculateARPAScore(String patientId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.post(
+        Uri.parse('$baseUrl/arpa/patient/$patientId/calculate'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 201 || response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data'], 'message': data['message']};
+      }
+      
+      String errorMessage = 'Failed to calculate ARPA score';
+      try {
+        final errorData = jsonDecode(response.body);
+        errorMessage = errorData['message'] ?? errorMessage;
+      } catch (_) {}
+      
+      return {'success': false, 'message': errorMessage};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
 }
 

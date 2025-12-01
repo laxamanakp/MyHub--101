@@ -373,13 +373,6 @@ class _CounselingScreenState extends State<CounselingScreen> {
                 ),
               ],
             ),
-      floatingActionButton: FloatingActionButton(
-        heroTag: "counseling_fab",
-        onPressed: () => _showRecordSessionModal(),
-        backgroundColor: Color(0xFFA31D1D),
-        elevation: 2,
-        child: Icon(Icons.add, color: Colors.white),
-      ),
     );
   }
 
@@ -456,33 +449,6 @@ class _CounselingScreenState extends State<CounselingScreen> {
                 height: 1.4,
               ),
               textAlign: TextAlign.center,
-            ),
-            SizedBox(height: 32),
-            ElevatedButton(
-              onPressed: () => _showRecordSessionModal(),
-              style: ElevatedButton.styleFrom(
-                padding: EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-                backgroundColor: Color(0xFFA31D1D),
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'Record Session',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
             ),
           ],
         ),

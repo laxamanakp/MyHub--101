@@ -12,6 +12,7 @@ import 'counseling_screen.dart';
 import 'notifications_screen.dart';
 import 'feedback_screen.dart';
 import 'learn_screen.dart';
+import 'arpa_screen.dart';
 
 class Dashboard extends StatefulWidget {
   const Dashboard({Key? key}) : super(key: key);
@@ -138,18 +139,59 @@ class _HomePageState extends State<_HomePage> {
   int _adherenceRate = 95;
   bool _isLoading = true;
   int _unreadNotificationCount = 0;
+  Map<String, dynamic>? _arpaScore;
+  String? _patientId;
 
   @override
   void initState() {
     super.initState();
+    _loadPatientId();
     _loadData();
     _loadNotificationCount();
+    _loadARPAScore();
     // Refresh notification count every 30 seconds
     Future.delayed(Duration(seconds: 30), () {
       if (mounted) {
         _loadNotificationCount();
       }
     });
+  }
+
+  Future<void> _loadPatientId() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final userStr = prefs.getString('user');
+      if (userStr != null) {
+        final user = jsonDecode(userStr);
+        final patientId = user['patient_id']?.toString() ?? 
+                         user['patient']?['patient_id']?.toString();
+        setState(() => _patientId = patientId);
+      }
+    } catch (e) {
+      // Silently fail
+    }
+  }
+
+  Future<void> _loadARPAScore() async {
+    try {
+      if (_patientId == null) {
+        // Try to get patient ID from profile
+        final profileResult = await ApiService.getPatientProfile();
+        if (profileResult['success'] == true && profileResult['patient'] != null) {
+          final patientId = profileResult['patient']['patient_id']?.toString();
+          setState(() => _patientId = patientId);
+        }
+      }
+      
+      if (_patientId != null) {
+        final result = await ApiService.getARPAScore(_patientId!);
+        if (result['success'] == true && result['data'] != null) {
+          setState(() => _arpaScore = result['data']);
+        }
+      }
+    } catch (e) {
+      // Silently fail for ARPA score
+    }
   }
 
   @override
@@ -307,6 +349,8 @@ class _HomePageState extends State<_HomePage> {
                           fontSize: 24,
                           fontWeight: FontWeight.bold,
                         ),
+                        overflow: TextOverflow.ellipsis,
+                        maxLines: 1,
                       ),
                       SizedBox(height: 4),
                       Text(
@@ -329,6 +373,10 @@ class _HomePageState extends State<_HomePage> {
                 children: [
                   // Health Status Card
                   _buildHealthStatusCard(),
+                  SizedBox(height: 25),
+
+                  // ARPA Risk Score Card
+                  _buildARPACard(),
                   SizedBox(height: 25),
 
                   // Quick Actions
@@ -444,6 +492,7 @@ class _HomePageState extends State<_HomePage> {
       {'icon': Icons.medication, 'label': 'Medications', 'page': MedicationsScreen()},
       {'icon': Icons.description, 'label': 'Prescriptions', 'page': PrescriptionsScreen()},
       {'icon': Icons.science, 'label': 'Lab Results', 'page': LabResultsScreen()},
+      {'icon': Icons.assessment, 'label': 'ARPA', 'page': ARPAScreen()},
       {'icon': Icons.star, 'label': 'Feedback', 'page': FeedbackScreen()},
       {'icon': Icons.menu_book, 'label': 'Learn', 'page': LearnScreen()},
       {'icon': Icons.person, 'label': 'Profile', 'page': ProfileScreen()},
@@ -699,9 +748,12 @@ class _HomePageState extends State<_HomePage> {
                   children: [
                     Icon(Icons.local_hospital, size: 14, color: Colors.grey[600]),
                     SizedBox(width: 4),
-                    Text(
-                      apt['facility_name'] ?? 'My Hub Cares',
-                      style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+                    Expanded(
+                      child: Text(
+                        apt['facility_name'] ?? 'My Hub Cares',
+                        style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                   ],
                 ),
@@ -776,11 +828,15 @@ class _HomePageState extends State<_HomePage> {
                     fontWeight: FontWeight.bold,
                     color: Colors.black87,
                   ),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
                 ),
                 SizedBox(height: 4),
                 Text(
                   'Take at ${reminder['reminder_time'] ?? 'N/A'}',
                   style: TextStyle(fontSize: 13, color: Colors.grey[600]),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
                 ),
               ],
             ),
@@ -814,6 +870,144 @@ class _HomePageState extends State<_HomePage> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildARPACard() {
+    if (_arpaScore == null) {
+      return SizedBox.shrink();
+    }
+
+    // Safely convert score to double (handles both string and number types)
+    final scoreValue = _arpaScore!['score'];
+    final score = scoreValue is num 
+        ? scoreValue.toDouble() 
+        : (scoreValue is String 
+            ? double.tryParse(scoreValue) ?? 0.0 
+            : 0.0);
+    final riskLevel = _arpaScore!['risk_level'] ?? 'UNKNOWN';
+    
+    Color riskColor;
+    switch (riskLevel.toString().toUpperCase()) {
+      case 'HIGH':
+        riskColor = Color(0xFFEF4444);
+        break;
+      case 'MEDIUM-HIGH':
+        riskColor = Color(0xFFF59E0B);
+        break;
+      case 'MEDIUM':
+        riskColor = Color(0xFFFBBF24);
+        break;
+      case 'LOW-MEDIUM':
+        riskColor = Color(0xFF3B82F6);
+        break;
+      case 'LOW':
+        riskColor = Color(0xFF10B981);
+        break;
+      default:
+        riskColor = Colors.grey;
+    }
+
+    return GestureDetector(
+      onTap: () {
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (context) => ARPAScreen()),
+        );
+      },
+      child: Container(
+        padding: EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withOpacity(0.06),
+              blurRadius: 8,
+              offset: Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 60,
+              height: 60,
+              decoration: BoxDecoration(
+                color: riskColor.withOpacity(0.15),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Center(
+                child: Text(
+                  score.toStringAsFixed(0),
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.bold,
+                    color: riskColor,
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.assessment, size: 18, color: Color(0xFFB82132)),
+                      SizedBox(width: 6),
+                      Text(
+                        'ARPA Risk Score',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.black87,
+                        ),
+                      ),
+                    ],
+                  ),
+                  SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Container(
+                          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: riskColor.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            riskLevel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: riskColor,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Tap to view details',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey[600],
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, color: Colors.grey[400]),
+          ],
+        ),
       ),
     );
   }
