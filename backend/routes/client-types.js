@@ -29,7 +29,6 @@ router.get('/', async (req, res) => {
     const [clientTypes] = await db.query(query, params);
     res.json({ success: true, data: clientTypes });
   } catch (error) {
-    console.error('Error fetching client types:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch client types',
@@ -54,7 +53,6 @@ router.get('/:id', async (req, res) => {
 
     res.json({ success: true, data: clientTypes[0] });
   } catch (error) {
-    console.error('Error fetching client type:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch client type',
@@ -146,7 +144,6 @@ router.post('/', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error creating client type:', error);
 
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({
@@ -270,7 +267,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error updating client type:', error);
 
     if (error.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({
@@ -353,7 +349,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error deleting client type:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to delete client type',
@@ -389,7 +384,6 @@ router.get('/stats/overview', authenticateToken, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Error fetching client type statistics:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch statistics',

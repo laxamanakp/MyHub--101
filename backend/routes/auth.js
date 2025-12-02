@@ -453,11 +453,27 @@ router.post("/login", async (req, res) => {
     if (user.mfa_enabled === 1 || user.mfa_enabled === true) {
       // MFA is enabled - return response indicating MFA is required
       // The frontend should then call /api/mfa/generate to get the MFA code
+      // Default to email method for admin users, or check user's preferred method
+      let preferredMethod = 'email'; // Default to email for better security
+      
+      // For admin users, always use email
+      if (user.role === 'admin') {
+        preferredMethod = 'email';
+      }
+      
+      // Check if user has email configured
+      if (!user.email && preferredMethod === 'email') {
+        // If no email, fall back to SMS if phone is available
+        preferredMethod = user.phone ? 'sms' : 'totp';
+      }
+      
       return res.status(200).json({
         success: true,
         requires_mfa: true,
         message: "MFA verification required",
         user_id: user.user_id,
+        role: user.role,
+        preferred_method: preferredMethod,
         // Don't return token yet - wait for MFA verification
       });
     }

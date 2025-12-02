@@ -109,3 +109,5 @@ The final number is converted into a **risk level**:
 In simple terms: **ARPA helps identify which patients need more attention, sooner, based on their real data.**
 
 
+
+

@@ -19,6 +19,7 @@ function clean(obj) {
 router.get('/', authenticateToken, async (req, res) => {
   try {
     const { search, status, patient_id, priority } = req.query;
+    const userRole = (req.user.role || '').toLowerCase();
 
     let query = `
       SELECT 
@@ -35,6 +36,43 @@ router.get('/', authenticateToken, async (req, res) => {
 
     const params = [];
 
+    // If user is a patient, automatically filter by their patient_id
+    if (userRole === 'patient') {
+      // Get patient_id for the logged-in patient user
+      let patientIdForUser = patient_id; // Use query param if provided
+      
+      if (!patientIdForUser) {
+        // Try to find patient record for this user
+        let [patients] = await db.query(
+          "SELECT patient_id FROM patients WHERE created_by = ? AND status = 'active'",
+          [req.user.user_id]
+        );
+        
+        if (patients.length === 0 && req.user.email) {
+          [patients] = await db.query(
+            "SELECT patient_id FROM patients WHERE email = ? AND status = 'active'",
+            [req.user.email]
+          );
+        }
+        
+        if (patients.length > 0) {
+          patientIdForUser = patients[0].patient_id;
+        }
+      }
+      
+      if (patientIdForUser) {
+        query += ' AND lo.patient_id = ?';
+        params.push(patientIdForUser);
+      } else {
+        // Patient user without patient_id should not see any records
+        return res.json({ success: true, data: [] });
+      }
+    } else if (patient_id) {
+      // For non-patient users, allow filtering by patient_id if provided
+      query += ' AND lo.patient_id = ?';
+      params.push(patient_id);
+    }
+
     if (search) {
       query += ` AND (
         CONCAT(p.first_name, ' ', p.last_name) LIKE ? OR
@@ -48,11 +86,6 @@ router.get('/', authenticateToken, async (req, res) => {
     if (status && status !== 'all') {
       query += ' AND lo.status = ?';
       params.push(status);
-    }
-
-    if (patient_id) {
-      query += ' AND lo.patient_id = ?';
-      params.push(patient_id);
     }
 
     if (priority && priority !== 'all') {

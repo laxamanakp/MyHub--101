@@ -35,6 +35,7 @@ import MedicationReminders from './components/MedicationReminders.jsx';
 import Medications from './components/Medications.jsx';
 import MedicationManagement from './components/MedicationManagement.jsx';
 import RefillRequests from './components/RefillRequests.jsx';
+import NurseRefillRequests from './components/NurseRefillRequests.jsx';
 import MyAppointments from './components/MyAppointments.jsx';
 import AppointmentRequests from './components/AppointmentRequests.jsx';
 import CareTasks from './components/CareTasks.jsx';
@@ -242,6 +243,16 @@ export default function App() {
             element={
               <MainLayout socket={socket}>
                 <RefillRequests socket={socket} />
+              </MainLayout>
+            }
+          />
+          <Route
+            path="/nurse-refill-requests"
+            element={
+              <MainLayout socket={socket}>
+                <ProtectedRoute allowedRoles={['nurse', 'admin']}>
+                  <NurseRefillRequests socket={socket} />
+                </ProtectedRoute>
               </MainLayout>
             }
           />

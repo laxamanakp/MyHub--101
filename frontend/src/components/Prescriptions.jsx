@@ -175,14 +175,16 @@ const Prescriptions = () => {
               dosage: item.dosage,
               frequency: item.frequency,
               quantity: item.quantity,
-              duration: item.duration_days
+              duration: item.duration_days !== null && item.duration_days !== undefined
                 ? `${item.duration_days} days`
                 : '30 days',
+              duration_days: item.duration_days !== null && item.duration_days !== undefined ? item.duration_days : null,
               instructions: item.instructions || '',
             })) || [],
             prescriptionNotes: prescription.notes || '',
             nextRefill: nextRefillDate,
             status: prescription.status,
+            facility_id: prescription.facility_id,
             facility_name: prescription.facility_name,
             is_dispensed: prescription.is_dispensed || false,
             last_dispensed_date: prescription.last_dispensed_date || null,
@@ -380,8 +382,11 @@ const Prescriptions = () => {
       // Find the maximum duration from all medication items
       const durations = newPrescription.items
         .map(item => {
-          const duration = item.duration_days === '' ? null : parseInt(item.duration_days);
-          return duration && !isNaN(duration) ? duration : null;
+          if (item.duration_days === '' || item.duration_days === null || item.duration_days === undefined) {
+            return null;
+          }
+          const duration = parseInt(item.duration_days);
+          return !isNaN(duration) && duration >= 0 ? duration : null;
         })
         .filter(d => d !== null);
 
@@ -460,11 +465,76 @@ const Prescriptions = () => {
 
     try {
       const token = localStorage.getItem('token');
-      const facilityId = currentUser.facility_id || facilities[0]?.facility_id;
+      
+      // Use prescription's facility_id first, then fallback to user's facility_id
+      const facilityId = selectedPrescription.facility_id || 
+                         currentUser.facility_id || 
+                         facilities[0]?.facility_id;
+      
+      // Debug logging
+      console.log('🔍 Fetching inventory availability:', {
+        prescription_facility_id: selectedPrescription.facility_id,
+        prescription_facility_name: selectedPrescription.facility_name,
+        user_facility_id: currentUser.facility_id,
+        selected_facility_id: facilityId,
+        medications: selectedPrescription.medications.map(m => ({
+          medication_id: m.medication_id,
+          medication_name: m.drugName,
+        })),
+      });
       
       if (!facilityId) {
+        const errorMsg = 'No facility assigned. Please contact administrator.';
+        console.error('❌', errorMsg, {
+          prescription_facility_id: selectedPrescription.facility_id,
+          user_facility_id: currentUser.facility_id,
+          facilities_available: facilities.length,
+        });
         setToast({
-          message: 'No facility assigned. Please contact administrator.',
+          message: errorMsg,
+          type: 'error',
+        });
+        return;
+      }
+      
+      // Get facility name for better error messages
+      const facilityName = selectedPrescription.facility_name || 
+                          facilities.find(f => f.facility_id === facilityId)?.facility_name || 
+                          `Facility ID: ${facilityId}`;
+
+      // Fetch inventory once for all medications at the facility
+      let inventoryData = [];
+      try {
+        const response = await fetch(
+          `${API_BASE_URL}/inventory?facility_id=${facilityId}`,
+          {
+            headers: {
+              ...(token && { Authorization: `Bearer ${token}` }),
+            },
+          }
+        );
+        
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success && data.data) {
+            inventoryData = data.data;
+            console.log(`✅ Fetched ${inventoryData.length} inventory items for facility ${facilityId}`);
+          } else {
+            console.warn('⚠️ No inventory data returned from API');
+          }
+        } else {
+          const errorText = await response.text();
+          console.error(`❌ Failed to fetch inventory: ${response.status} ${response.statusText}`, errorText);
+          setToast({
+            message: `Failed to fetch inventory for ${facilityName}. Please try again.`,
+            type: 'error',
+          });
+          return;
+        }
+      } catch (error) {
+        console.error('❌ Error fetching inventory:', error);
+        setToast({
+          message: `Failed to fetch inventory for ${facilityName}. Please try again.`,
           type: 'error',
         });
         return;
@@ -473,85 +543,82 @@ const Prescriptions = () => {
       const availability = {};
       const batchNumbers = {}; // Store available batches per medication
       
-      // Check inventory for each medication
+      // Process each medication in the prescription
       for (const med of selectedPrescription.medications) {
         try {
-          const response = await fetch(
-            `${API_BASE_URL}/inventory?facility_id=${facilityId}`,
-            {
-              headers: {
-                ...(token && { Authorization: `Bearer ${token}` }),
-              },
-            }
+          // Filter inventory items for this medication (with type-safe comparison)
+          const medicationInventory = inventoryData.filter(
+            inv => String(inv.medication_id) === String(med.medication_id)
           );
           
-          if (response.ok) {
-            const data = await response.json();
-            if (data.success && data.data) {
-              // Filter inventory items for this medication
-              const medicationInventory = data.data.filter(
-                inv => inv.medication_id === med.medication_id
-              );
-              
-              if (medicationInventory.length > 0) {
-                // Calculate total quantity across all batches
-                const totalQuantity = medicationInventory.reduce(
-                  (sum, inv) => sum + (inv.quantity_on_hand || 0), 0
-                );
-                
-                // Collect all batches with quantity > 0
-                const availableBatches = medicationInventory
-                  .filter(inv => inv.quantity_on_hand > 0 && inv.batch_number)
-                  .map(inv => ({
-                    batch_number: inv.batch_number,
-                    quantity: inv.quantity_on_hand,
-                    expiry_date: inv.expiry_date,
-                    inventory_id: inv.inventory_id,
-                  }))
-                  .sort((a, b) => {
-                    // Sort by expiry date (earliest first)
-                    if (a.expiry_date && b.expiry_date) {
-                      return new Date(a.expiry_date) - new Date(b.expiry_date);
-                    }
-                    return 0;
-                  });
-                
-                availability[med.medication_id] = {
-                  quantity_on_hand: totalQuantity,
-                  reorder_level: medicationInventory[0].reorder_level || 0,
-                  unit: medicationInventory[0].unit || 'units',
-                  inventory_id: medicationInventory[0].inventory_id,
-                };
-                
-                batchNumbers[med.medication_id] = availableBatches;
-              } else {
-                availability[med.medication_id] = {
-                  quantity_on_hand: 0,
-                  reorder_level: 0,
-                  unit: 'N/A',
-                  inventory_id: null,
-                };
-                batchNumbers[med.medication_id] = [];
-              }
-            } else {
-              availability[med.medication_id] = {
-                quantity_on_hand: 0,
-                reorder_level: 0,
-                unit: 'N/A',
-                inventory_id: null,
-              };
-              batchNumbers[med.medication_id] = [];
-            }
+          console.log(`🔎 Checking medication ${med.drugName} (ID: ${med.medication_id}):`, {
+            found_items: medicationInventory.length,
+            inventory_item_ids: inventoryData.map(inv => ({
+              medication_id: inv.medication_id,
+              medication_name: inv.medication_name,
+              quantity: inv.quantity_on_hand,
+            })),
+          });
+          
+          if (medicationInventory.length > 0) {
+            // Calculate total quantity across all batches
+            const totalQuantity = medicationInventory.reduce(
+              (sum, inv) => sum + (inv.quantity_on_hand || 0), 0
+            );
+            
+            // Collect all batches with quantity > 0
+            const availableBatches = medicationInventory
+              .filter(inv => inv.quantity_on_hand > 0 && inv.batch_number)
+              .map(inv => ({
+                batch_number: inv.batch_number,
+                quantity: inv.quantity_on_hand,
+                expiry_date: inv.expiry_date,
+                inventory_id: inv.inventory_id,
+              }))
+              .sort((a, b) => {
+                // Sort by expiry date (earliest first)
+                if (a.expiry_date && b.expiry_date) {
+                  return new Date(a.expiry_date) - new Date(b.expiry_date);
+                }
+                return 0;
+              });
+            
+            // Use string key for consistency
+            const medIdKey = String(med.medication_id);
+            availability[medIdKey] = {
+              quantity_on_hand: totalQuantity,
+              reorder_level: medicationInventory[0].reorder_level || 0,
+              unit: medicationInventory[0].unit || 'units',
+              inventory_id: medicationInventory[0].inventory_id,
+            };
+            
+            batchNumbers[medIdKey] = availableBatches;
+            
+            console.log(`✅ Found ${totalQuantity} ${medicationInventory[0].unit || 'units'} of ${med.drugName}`);
+          } else {
+            // Use string key for consistency
+            const medIdKey = String(med.medication_id);
+            availability[medIdKey] = {
+              quantity_on_hand: 0,
+              reorder_level: 0,
+              unit: 'N/A',
+              inventory_id: null,
+            };
+            batchNumbers[medIdKey] = [];
+            
+            console.warn(`⚠️ No inventory found for ${med.drugName} (ID: ${med.medication_id}) at ${facilityName} (ID: ${facilityId})`);
           }
         } catch (error) {
-          console.error(`Error fetching inventory for ${med.medication_id}:`, error);
-          availability[med.medication_id] = {
+          console.error(`❌ Error processing medication ${med.medication_id}:`, error);
+          // Use string key for consistency
+          const medIdKey = String(med.medication_id);
+          availability[medIdKey] = {
             quantity_on_hand: 0,
             reorder_level: 0,
             unit: 'N/A',
             inventory_id: null,
           };
-          batchNumbers[med.medication_id] = [];
+          batchNumbers[medIdKey] = [];
         }
       }
       
@@ -561,12 +628,35 @@ const Prescriptions = () => {
       setDispenseItems(prevItems => 
         prevItems.map(item => ({
           ...item,
-          available_quantity: availability[item.medication_id]?.quantity_on_hand || 0,
-          available_batches: batchNumbers[item.medication_id] || [],
+          available_quantity: availability[String(item.medication_id)]?.quantity_on_hand || 0,
+          available_batches: batchNumbers[String(item.medication_id)] || [],
         }))
       );
+      
+      // Show warning toast for medications with no inventory
+      const medicationsWithoutInventory = selectedPrescription.medications.filter(med => {
+        const medIdKey = String(med.medication_id);
+        return (availability[medIdKey]?.quantity_on_hand || 0) === 0;
+      });
+      
+      if (medicationsWithoutInventory.length > 0) {
+        const medicationNames = medicationsWithoutInventory.map(m => m.drugName).join(', ');
+        setToast({
+          message: `No inventory found for ${medicationNames} at ${facilityName}`,
+          type: 'warning',
+        });
+      }
+      
+      console.log('📊 Final availability summary:', availability);
     } catch (error) {
-      console.error('Error fetching inventory availability:', error);
+      console.error('❌ Error fetching inventory availability:', error);
+      const facilityName = selectedPrescription?.facility_name || 
+                          facilities.find(f => f.facility_id === (selectedPrescription?.facility_id || currentUser?.facility_id))?.facility_name || 
+                          'the facility';
+      setToast({
+        message: `Failed to fetch inventory availability for ${facilityName}. Please try again.`,
+        type: 'error',
+      });
     }
   };
 
@@ -982,8 +1072,11 @@ const Prescriptions = () => {
       if (!end_date && newPrescription.start_date) {
         const durations = newPrescription.items
           .map(item => {
-            const duration = item.duration_days === '' ? null : parseInt(item.duration_days);
-            return duration && !isNaN(duration) ? duration : null;
+            if (item.duration_days === '' || item.duration_days === null || item.duration_days === undefined) {
+              return null;
+            }
+            const duration = parseInt(item.duration_days);
+            return !isNaN(duration) && duration >= 0 ? duration : null;
           })
           .filter(d => d !== null);
 
@@ -1005,14 +1098,21 @@ const Prescriptions = () => {
         duration_days: null, // No longer using prescription-level duration
         notes: newPrescription.notes || null,
         items: newPrescription.items.map((item) => {
-          const itemDurationDays = item.duration_days === '' ? null : item.duration_days;
+          // Handle duration_days: convert empty string to null, but preserve 0 and other numbers
+          let durationDays = null;
+          if (item.duration_days !== '' && item.duration_days !== null && item.duration_days !== undefined) {
+            const parsed = parseInt(item.duration_days);
+            if (!isNaN(parsed) && parsed >= 0) {
+              durationDays = parsed;
+            }
+          }
           return {
             medication_id: item.medication_id,
             dosage: item.dosage,
             frequency: item.frequency,
             quantity: parseInt(item.quantity),
             instructions: item.instructions || null,
-            duration_days: itemDurationDays ? parseInt(itemDurationDays) : null,
+            duration_days: durationDays,
           };
         }),
       };
@@ -1882,7 +1982,7 @@ const Prescriptions = () => {
                       </label>
                       <input
                         type="number"
-                        value={medication.duration_days || ''}
+                        value={medication.duration_days !== null && medication.duration_days !== undefined ? medication.duration_days : ''}
                         onChange={(e) =>
                           handleMedicationChange(
                             index,
@@ -2138,6 +2238,12 @@ const Prescriptions = () => {
                   <strong>Prescription Details</strong>
                   <br />
                   Date: {selectedPrescription.prescriptionDate}
+                  <br />
+                  Start Date: {selectedPrescription.start_date ? new Date(selectedPrescription.start_date).toLocaleDateString('en-US', {
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
+                  }) : 'N/A'}
                   <br />
                   Rx No: {selectedPrescription.prescription_number || `RX-${String(selectedPrescription.id || selectedPrescription.prescription_id).padStart(6, '0')}`}
                   <br />
@@ -2416,6 +2522,21 @@ const Prescriptions = () => {
                         </span>
                       )}
                     </div>
+                    
+                    {item.available_quantity === 0 && (
+                      <div style={{ 
+                        marginBottom: '10px', 
+                        padding: '10px', 
+                        background: '#f8d7da', 
+                        border: '1px solid #f5c6cb', 
+                        borderRadius: '4px',
+                        fontSize: '14px',
+                        color: '#721c24'
+                      }}>
+                        <AlertCircle size={16} style={{ display: 'inline', marginRight: '6px', verticalAlign: 'middle' }} />
+                        <strong>No inventory found for {item.medication_name} at {selectedPrescription.facility_name || 'this facility'}</strong>
+                      </div>
+                    )}
 
                     <div style={{ display: 'flex', gap: '15px', marginBottom: '10px' }}>
                       <div style={{ flex: 1 }}>

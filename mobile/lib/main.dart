@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'screens/login.dart';
 import 'screens/register.dart';
 import 'screens/dashboard.dart';
+import 'screens/splash_screen.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'widgets/medication_reminder_handler.dart';
@@ -37,11 +38,11 @@ class MyHubCaresApp extends StatelessWidget {
               : ThemeData.light().textTheme.apply(fontFamily: 'Poppins'),
           fontFamilyFallback: const ['Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', 'EmojiOne Color', 'Android Emoji'],
         ),
-        home: Login(),
+        home: const SplashScreen(),
         routes: {
-          '/login': (context) => Login(),
-          '/register': (context) => Register(),
-          '/dashboard': (context) => Dashboard(),
+          '/login': (context) => const Login(),
+          '/register': (context) => const Register(),
+          '/dashboard': (context) => const Dashboard(),
         },
       ),
     );

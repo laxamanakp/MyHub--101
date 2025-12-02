@@ -3,26 +3,16 @@ import nodemailer from 'nodemailer';
 /**
  * Email Service for MyHubCares
  * 
- * HOW IT WORKS:
- * 
- * 1. CONFIGURATION:
- *    - Uses Gmail SMTP by default
+ * CONFIGURATION:
+ *    - Uses Gmail service
  *    - Requires environment variables:
- *      - EMAIL_HOST (default: smtp.gmail.com)
- *      - EMAIL_PORT (default: 587)
  *      - EMAIL_USER (Gmail address)
  *      - EMAIL_PASS (Gmail App Password - NOT regular password!)
- *      - EMAIL_FROM (sender name and email)
  * 
- * 2. GMAIL SETUP:
+ * GMAIL SETUP:
  *    - Enable 2-Step Verification on your Gmail account
- *    - Generate App Password: Google Account → Security → App Passwords
+ *    - Generate App Password: https://myaccount.google.com/apppasswords
  *    - Use the 16-character app password (not your regular password)
- * 
- * 3. USAGE:
- *    - sendEmail(to, subject, html, text) - Send any email
- *    - sendMFACode(email, code) - Send MFA verification code
- *    - sendNotification(email, subject, message) - Send notifications
  */
 
 // Create reusable transporter
@@ -33,36 +23,65 @@ let transporter = null;
  */
 function getTransporter() {
   if (transporter) {
+    console.log('[Email Service] Using existing transporter');
     return transporter;
   }
 
-  const emailHost = process.env.EMAIL_HOST || 'smtp.gmail.com';
-  const emailPort = parseInt(process.env.EMAIL_PORT || '587');
   const emailUser = process.env.EMAIL_USER;
   const emailPass = process.env.EMAIL_PASS;
-  const emailFrom = process.env.EMAIL_FROM || 'MyHubCares <noreply@myhubcares.com>';
+  const emailHost = process.env.EMAIL_HOST;
+  const emailPort = process.env.EMAIL_PORT;
+
+  console.log('[Email Service] Initializing email transporter...');
+  console.log(`[Email Service] EMAIL_USER: ${emailUser ? emailUser.substring(0, 3) + '***' : 'NOT SET'}`);
+  console.log(`[Email Service] EMAIL_PASS: ${emailPass ? 'SET (' + emailPass.length + ' chars)' : 'NOT SET'}`);
+  console.log(`[Email Service] EMAIL_HOST: ${emailHost || 'NOT SET (using Gmail service)'}`);
+  console.log(`[Email Service] EMAIL_PORT: ${emailPort || 'NOT SET (using Gmail service)'}`);
 
   if (!emailUser || !emailPass) {
     console.warn('⚠️  Email service not configured. Set EMAIL_USER and EMAIL_PASS environment variables.');
     console.warn('   For Gmail: Use App Password (not regular password)');
+    console.warn('   Get App Password: https://myaccount.google.com/apppasswords');
     return null;
   }
 
-  transporter = nodemailer.createTransport({
-    host: emailHost,
-    port: emailPort,
-    secure: emailPort === 465, // true for 465, false for other ports
-    auth: {
-      user: emailUser,
-      pass: emailPass,
-    },
-    // Gmail specific settings
-    ...(emailHost.includes('gmail.com') && {
-      service: 'gmail',
-    }),
-  });
+  // Validate email format
+  if (emailUser && !emailUser.includes('@')) {
+    console.error('[Email Service] ❌ Invalid EMAIL_USER format. Should be an email address.');
+    return null;
+  }
 
-  return transporter;
+  try {
+    // If EMAIL_HOST and EMAIL_PORT are provided, use SMTP configuration
+    // Otherwise, use Gmail service (simpler for Gmail)
+    if (emailHost && emailPort) {
+      console.log(`[Email Service] Using SMTP configuration: ${emailHost}:${emailPort}`);
+      transporter = nodemailer.createTransport({
+        host: emailHost,
+        port: parseInt(emailPort),
+        secure: emailPort === '465', // true for 465, false for other ports
+        auth: {
+          user: emailUser,
+          pass: emailPass.trim(), // Remove any whitespace from app password
+        },
+      });
+    } else {
+      console.log('[Email Service] Using Gmail service');
+      transporter = nodemailer.createTransport({
+        service: 'gmail',
+        auth: {
+          user: emailUser,
+          pass: emailPass.trim(), // Remove any whitespace from app password
+        },
+      });
+    }
+    
+    console.log('[Email Service] ✅ Transporter created successfully');
+    return transporter;
+  } catch (error) {
+    console.error('[Email Service] ❌ Failed to create transporter:', error.message);
+    return null;
+  }
 }
 
 /**
@@ -75,19 +94,28 @@ function getTransporter() {
  */
 export async function sendEmail(to, subject, html, text = null) {
   try {
+    console.log(`[Email Service] Attempting to send email to: ${to}`);
+    console.log(`[Email Service] Subject: ${subject}`);
+    
     const emailTransporter = getTransporter();
     
     if (!emailTransporter) {
       console.error('❌ Email service not configured. Email not sent.');
-      console.log(`[EMAIL SIMULATION] To: ${to}, Subject: ${subject}`);
+      console.error(`   Missing EMAIL_USER or EMAIL_PASS in environment variables.`);
+      console.error(`   EMAIL_USER: ${process.env.EMAIL_USER ? 'SET' : 'NOT SET'}`);
+      console.error(`   EMAIL_PASS: ${process.env.EMAIL_PASS ? 'SET' : 'NOT SET'}`);
       return { 
         success: false, 
-        error: 'Email service not configured',
+        error: 'Email service not configured. Set EMAIL_USER and EMAIL_PASS environment variables.',
         simulated: true 
       };
     }
 
-    const emailFrom = process.env.EMAIL_FROM || 'MyHubCares <noreply@myhubcares.com>';
+    const emailUser = process.env.EMAIL_USER;
+    const emailFrom = `MyHubCares <${emailUser}>`;
+
+    console.log(`[Email Service] From: ${emailFrom}`);
+    console.log(`[Email Service] To: ${to}`);
 
     const mailOptions = {
       from: emailFrom,
@@ -97,11 +125,14 @@ export async function sendEmail(to, subject, html, text = null) {
       ...(text && { text: text }),
     };
 
+    console.log(`[Email Service] Sending email...`);
     const info = await emailTransporter.sendMail(mailOptions);
     
-    console.log('✅ Email sent successfully:', info.messageId);
+    console.log('✅ Email sent successfully!');
+    console.log(`   Message ID: ${info.messageId}`);
     console.log(`   To: ${to}`);
     console.log(`   Subject: ${subject}`);
+    console.log(`   Response: ${info.response}`);
     
     return { 
       success: true, 
@@ -109,10 +140,23 @@ export async function sendEmail(to, subject, html, text = null) {
       response: info.response 
     };
   } catch (error) {
-    console.error('❌ Error sending email:', error);
+    console.error('❌ Error sending email:');
+    console.error(`   Error message: ${error.message}`);
+    console.error(`   Error code: ${error.code}`);
+    console.error(`   Error stack: ${error.stack}`);
+    
+    if (error.code === 'EAUTH') {
+      console.error('   ⚠️  Authentication failed. Check your EMAIL_USER and EMAIL_PASS.');
+      console.error('   For Gmail: Make sure you\'re using App Password, not regular password.');
+      console.error('   Get App Password: https://myaccount.google.com/apppasswords');
+    } else if (error.code === 'ECONNECTION' || error.code === 'ETIMEDOUT') {
+      console.error('   ⚠️  Connection error. Check your internet connection and email service settings.');
+    }
+    
     return { 
       success: false, 
-      error: error.message 
+      error: error.message,
+      errorCode: error.code
     };
   }
 }

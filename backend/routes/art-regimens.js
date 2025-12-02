@@ -83,7 +83,6 @@ router.get('/', async (req, res) => {
       data: results,
     });
   } catch (error) {
-    console.error('Error fetching ART regimens:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch ART regimens',
@@ -153,7 +152,6 @@ router.get('/:id', async (req, res) => {
       data: regimen,
     });
   } catch (error) {
-    console.error('Error fetching ART regimen:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch ART regimen',
@@ -201,7 +199,6 @@ router.get('/patient/:patientId', async (req, res) => {
       data: results,
     });
   } catch (error) {
-    console.error('Error fetching patient ART regimens:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch patient ART regimens',
@@ -446,7 +443,6 @@ router.post('/', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error creating ART regimen:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to create ART regimen',
@@ -528,7 +524,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error updating ART regimen:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to update ART regimen',
@@ -645,7 +640,6 @@ router.put('/:id/stop', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error stopping ART regimen:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to stop ART regimen',
@@ -800,7 +794,6 @@ router.put('/:id/change', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error changing ART regimen:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to change ART regimen',
@@ -1001,9 +994,8 @@ router.post('/:id/dispense', authenticateToken, async (req, res) => {
         ]
       );
     } catch (dispenseError) {
-      // If dispense_events insert fails (e.g., foreign key constraint), log but don't fail the transaction
-      console.warn('Warning: Could not create dispense_events record for ART regimen:', dispenseError.message);
-      // Continue with transaction - the medication will still appear via the updated patient medications endpoint
+      // If dispense_events insert fails (e.g., foreign key constraint), continue without failing the transaction
+      // The medication will still appear via the updated patient medications endpoint
     }
 
     // Get patient's user_id before committing (for socket emission)
@@ -1078,7 +1070,6 @@ router.post('/:id/dispense', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error dispensing pills:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to dispense pills',
@@ -1204,8 +1195,7 @@ router.post('/:id/missed-dose', authenticateToken, async (req, res) => {
     try {
       await calculateARPARiskScore(regimenCheck[0].patient_id);
     } catch (arpaError) {
-      console.error('Error recalculating ARPA risk score:', arpaError);
-      // Don't fail the request if ARPA calculation fails
+      // Error recalculating ARPA risk score (non-fatal)
     }
 
     res.json({
@@ -1214,7 +1204,6 @@ router.post('/:id/missed-dose', authenticateToken, async (req, res) => {
     });
   } catch (error) {
     await connection.rollback();
-    console.error('Error recording missed dose:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to record missed dose',
@@ -1246,7 +1235,6 @@ router.get('/:id/history', async (req, res) => {
       data: history,
     });
   } catch (error) {
-    console.error('Error fetching regimen history:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to fetch regimen history',

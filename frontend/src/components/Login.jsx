@@ -18,7 +18,7 @@ const LoginPage = () => {
   const [mfaUserId, setMfaUserId] = useState(null);
   const [mfaTokenId, setMfaTokenId] = useState(null);
   const [mfaCode, setMfaCode] = useState('');
-  const [mfaMethod, setMfaMethod] = useState('sms'); // 'sms', 'email', or 'totp'
+  const [mfaMethod, setMfaMethod] = useState('email'); // 'sms', 'email', or 'totp' - default to email
   const [mfaLoading, setMfaLoading] = useState(false);
   const [mfaError, setMfaError] = useState('');
 
@@ -33,6 +33,26 @@ const LoginPage = () => {
   const handleMfaCodeChange = (e) => {
     setMfaCode(e.target.value);
     setMfaError('');
+  };
+
+  /**
+   * Reset MFA state and return to login form
+   */
+  const handleBackToLogin = () => {
+    setRequiresMFA(false);
+    setMfaCode('');
+    setMfaError('');
+    setMfaTokenId(null);
+    setMfaUserId(null);
+    setMfaLoading(false);
+    setMfaMethod('email');
+    setFormData({
+      role: '',
+      username: '',
+      password: ''
+    });
+    setError('');
+    setLoading(false);
   };
 
   /**
@@ -70,10 +90,13 @@ const LoginPage = () => {
       if (data.requires_mfa) {
         setRequiresMFA(true);
         setMfaUserId(data.user_id);
+        // Use preferred method from backend, or default to email
+        const methodToUse = data.preferred_method || 'email';
+        setMfaMethod(methodToUse);
         setLoading(false);
         
-        // Automatically generate MFA code
-        await generateMFACode(data.user_id);
+        // Automatically generate MFA code with the preferred method
+        await generateMFACode(data.user_id, methodToUse);
         return;
       }
 
@@ -93,32 +116,66 @@ const LoginPage = () => {
    * Generate MFA Code
    * Calls /api/mfa/generate to send SMS/Email or generate TOTP code
    */
-  const generateMFACode = async (userId) => {
+  const generateMFACode = async (userId, method = null) => {
     try {
       setMfaLoading(true);
       setMfaError('');
+      
+      // Use provided method or current mfaMethod state
+      const methodToUse = method || mfaMethod;
       
       const res = await fetch('http://localhost:5000/api/mfa/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: userId,
-          method: mfaMethod
+          method: methodToUse
         })
       });
 
       const data = await res.json();
       if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Failed to generate MFA code');
+        // Provide more detailed error messages
+        let errorMessage = data.message || 'Failed to generate MFA code';
+        
+        if (data.error === 'EMAIL_SERVICE_NOT_CONFIGURED' || data.error === 'EMAIL_CONFIG_INVALID') {
+          if (data.setup_instructions) {
+            errorMessage = `Email service is not configured.\n\nSetup Instructions:\n1. ${data.setup_instructions.step1}\n2. ${data.setup_instructions.step2}\n3. ${data.setup_instructions.step3}\n4. ${data.setup_instructions.step4}\n\n${data.setup_instructions.note || ''}`;
+          } else {
+            errorMessage = 'Email service is not configured. Please configure EMAIL_USER and EMAIL_PASS in backend/.env file.';
+          }
+        } else if (data.error === 'EMAIL_SEND_FAILED') {
+          errorMessage = 'Failed to send verification email. Please try again or contact support.';
+        }
+        
+        throw new Error(errorMessage);
       }
 
       setMfaTokenId(data.data.mfa_token_id);
       setMfaMethod(data.data.method);
       
-      // In development, show the code (remove in production)
-      if (data.data.code) {
+      // Show success message based on method
+      if (data.data.method === 'email') {
+        if (data.data.code) {
+          // Email not configured - code returned in development mode
+          console.log('⚠️ Email service not configured. Code returned for testing:', data.data.code);
+          alert(`MFA Code (DEV ONLY - Email not configured): ${data.data.code}\n\nPlease configure EMAIL_USER and EMAIL_PASS in backend/.env file.\n\nIn production, this code would be sent via email.`);
+        } else if (data.data.email_sent) {
+          // Email sent successfully - user should check their inbox
+          console.log('✅ MFA Code sent to email successfully');
+          // Clear any previous errors
+          setMfaError('');
+        } else {
+          // Email method but status unknown
+          console.log('MFA Code generated for email method');
+          setMfaError('');
+        }
+      } else if (data.data.code) {
+        // Only show code in development for SMS/TOTP
         console.log('MFA Code (DEV ONLY):', data.data.code);
-        alert(`MFA Code (DEV ONLY): ${data.data.code}\n\nIn production, this would be sent via ${data.data.method.toUpperCase()}`);
+        if (process.env.NODE_ENV === 'development') {
+          alert(`MFA Code (DEV ONLY): ${data.data.code}\n\nIn production, this would be sent via ${data.data.method.toUpperCase()}`);
+        }
       }
     } catch (err) {
       setMfaError(err.message);
@@ -255,7 +312,13 @@ const LoginPage = () => {
                 <Smartphone size={48} style={{ color: '#B82132', marginBottom: '10px' }} />
                 <h3>Multi-Factor Authentication</h3>
                 <p style={{ color: '#666', fontSize: '14px' }}>
-                  Enter the verification code sent to your {mfaMethod === 'sms' ? 'phone' : mfaMethod === 'email' ? 'email' : 'authenticator app'}
+                  {mfaMethod === 'email' ? (
+                    <>A verification code has been sent to your registered email address.<br />Please check your inbox and enter the code below.</>
+                  ) : mfaMethod === 'sms' ? (
+                    <>Enter the verification code sent to your phone</>
+                  ) : (
+                    <>Enter the verification code from your authenticator app</>
+                  )}
                 </p>
               </div>
 
@@ -283,12 +346,7 @@ const LoginPage = () => {
               <button 
                 type="button" 
                 className="btn btn-outline btn-block" 
-                onClick={() => {
-                  setRequiresMFA(false);
-                  setMfaCode('');
-                  setMfaError('');
-                  setMfaTokenId(null);
-                }}
+                onClick={handleBackToLogin}
                 style={{ marginTop: '10px' }}
               >
                 Back to Login

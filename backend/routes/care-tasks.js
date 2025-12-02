@@ -79,9 +79,6 @@ router.get('/', authenticateToken, async (req, res) => {
 
     res.json({ success: true, tasks });
   } catch (err) {
-    console.error('Fetch care tasks error:', err);
-    console.error('Error details:', err.message);
-    console.error('Stack:', err.stack);
     res.status(500).json({ success: false, message: 'Server error', error: err.message });
   }
 });
@@ -116,7 +113,6 @@ router.get('/:id', authenticateToken, async (req, res) => {
 
     res.json({ success: true, task: tasks[0] });
   } catch (err) {
-    console.error('Fetch care task error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -187,7 +183,6 @@ router.post('/', authenticateToken, async (req, res) => {
       task: { task_id, patient_id, task_type, status: 'pending' },
     });
   } catch (err) {
-    console.error('Create care task error:', err);
     res.status(500).json({ success: false, message: 'Server error', error: err.message });
   }
 });
@@ -283,7 +278,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     res.json({ success: true, message: 'Care task updated successfully' });
   } catch (err) {
-    console.error('Update care task error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -351,7 +345,6 @@ router.put('/:id/status', authenticateToken, async (req, res) => {
 
     res.json({ success: true, message: 'Task status updated successfully' });
   } catch (err) {
-    console.error('Update task status error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -392,7 +385,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 
     res.json({ success: true, message: 'Care task deleted successfully' });
   } catch (err) {
-    console.error('Delete care task error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });

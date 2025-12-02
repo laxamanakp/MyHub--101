@@ -151,6 +151,7 @@ router.post("/setup", async (req, res) => {
 router.post("/generate", async (req, res) => {
   try {
     const { user_id, method } = req.body;
+    const isDevelopment = process.env.NODE_ENV === 'development';
 
     // Validate required fields
     if (!user_id || !method) {
@@ -182,6 +183,11 @@ router.post("/generate", async (req, res) => {
     }
 
     const user = users[0];
+    
+    // For admin users, force email method if not already set
+    if (user.role === 'admin' && method !== 'email') {
+      method = 'email';
+    }
 
     // Clean up expired tokens for this user
     await cleanupExpiredTokens(user_id);
@@ -192,6 +198,7 @@ router.post("/generate", async (req, res) => {
     let secret = null;
     let phone_number = null;
     let email = null;
+    let emailSent = false; // Track if email was successfully sent
 
     if (method === 'totp') {
       // For TOTP, generate a temporary code (in production, use proper TOTP library)
@@ -225,16 +232,112 @@ router.post("/generate", async (req, res) => {
         });
       }
 
-      // Send email via email service
-      const { sendMFACode } = await import('../utils/emailService.js');
-      const emailResult = await sendMFACode(email, code, user.full_name || user.username);
+      // Verify email format
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid email address format: ${email}`,
+        });
+      }
+
+      // Check email service configuration before attempting to send
+      const { sendMFACode, testEmailConfig } = await import('../utils/emailService.js');
+      const configTest = await testEmailConfig();
       
-      if (!emailResult.success) {
-        console.error(`[MFA Email] Failed to send email to ${email}:`, emailResult.error);
-        // Still allow the process to continue - code is stored in database
-        // User can check their email or contact support
+      if (!configTest.success) {
+        console.error(`[MFA Email] Email service configuration check failed:`, configTest.error);
+        
+        // In development mode, allow code to be returned even if email isn't configured
+        if (isDevelopment) {
+          console.warn(`[MFA Email] ⚠️  Email service not configured. Running in development mode.`);
+          console.warn(`[MFA Email] Code will be returned in response for testing purposes.`);
+          console.warn(`[MFA Email] To configure email:`);
+          console.warn(`[MFA Email] 1. Create a .env file in the backend folder (copy from env.example)`);
+          console.warn(`[MFA Email] 2. Set EMAIL_USER=your-email@gmail.com`);
+          console.warn(`[MFA Email] 3. Set EMAIL_PASS=your-16-character-app-password`);
+          console.warn(`[MFA Email] 4. Get App Password: https://myaccount.google.com/apppasswords`);
+          console.warn(`[MFA Email] Generated code for ${user.username}: ${code}`);
+          
+          // Continue to create MFA token and return code in development
+          // Don't return error, just log warning
+        } else {
+          // In production, return error if email is not configured
+          return res.status(500).json({
+            success: false,
+            message: "Email service is not properly configured. Please contact your administrator.",
+            error: "EMAIL_CONFIG_INVALID",
+            details: configTest.error,
+            setup_instructions: {
+              step1: "Create a .env file in the backend folder (copy from env.example)",
+              step2: "Set EMAIL_USER=your-email@gmail.com",
+              step3: "Set EMAIL_PASS=your-16-character-app-password",
+              step4: "Get App Password: https://myaccount.google.com/apppasswords",
+              note: "Use Gmail App Password, not your regular password!"
+            }
+          });
+        }
       } else {
-        console.log(`[MFA Email] Code sent successfully to ${email}`);
+        // Email service is configured - attempt to send
+        console.log(`[MFA Email] Attempting to send verification code to ${email} for user ${user.username}`);
+        
+        try {
+          const emailResult = await sendMFACode(email, code, user.full_name || user.username);
+          
+          if (!emailResult.success) {
+            console.error(`[MFA Email] Failed to send email to ${email}:`, emailResult.error);
+            console.error(`[MFA Email] Error code:`, emailResult.errorCode);
+            
+            // In development, still allow code to be returned
+            if (isDevelopment && emailResult.simulated) {
+              console.warn(`[MFA Email] Email sending failed but running in development mode.`);
+              console.warn(`[MFA Email] Code will be returned in response: ${code}`);
+              // Continue to create token
+            } else if (emailResult.simulated) {
+              return res.status(500).json({
+                success: false,
+                message: "Email service not configured. Please contact your administrator to configure email settings.",
+                error: "EMAIL_SERVICE_NOT_CONFIGURED",
+                details: "EMAIL_USER and EMAIL_PASS environment variables are not set.",
+                setup_instructions: {
+                  step1: "Create a .env file in the backend folder",
+                  step2: "Set EMAIL_USER=your-email@gmail.com",
+                  step3: "Set EMAIL_PASS=your-16-character-app-password",
+                  step4: "Get App Password: https://myaccount.google.com/apppasswords"
+                }
+              });
+            } else {
+              // Email sending failed for other reasons
+              return res.status(500).json({
+                success: false,
+                message: `Failed to send verification email to ${email}. Please try again or contact support.`,
+                error: emailResult.error || "EMAIL_SEND_FAILED",
+                errorCode: emailResult.errorCode,
+              });
+            }
+          } else {
+            console.log(`[MFA Email] ✅ Verification code sent successfully to ${email}`);
+            emailSent = true; // Mark email as successfully sent
+            if (isDevelopment) {
+              console.log(`[MFA Email] Code: ${code} (DEV ONLY - for testing)`);
+            }
+          }
+        } catch (emailError) {
+          console.error(`[MFA Email] Exception while sending email:`, emailError);
+          
+          // In development, still allow code to be returned
+          if (isDevelopment) {
+            console.warn(`[MFA Email] Exception occurred but running in development mode.`);
+            console.warn(`[MFA Email] Code will be returned in response: ${code}`);
+            // Continue to create token
+          } else {
+            return res.status(500).json({
+              success: false,
+              message: "An error occurred while sending the verification email. Please try again.",
+              error: emailError.message || "EMAIL_SEND_EXCEPTION",
+            });
+          }
+        }
       }
     }
 
@@ -265,15 +368,28 @@ router.post("/generate", async (req, res) => {
       status: 'success',
     });
 
+    // Determine if code should be returned
+    // Return code in development mode if:
+    // 1. Method is SMS/TOTP (always in dev)
+    // 2. Method is email but email wasn't sent (email not configured in dev)
+    const shouldReturnCode = process.env.NODE_ENV === 'development' && 
+      (method !== 'email' || !emailSent);
+    
     res.json({
       success: true,
-      message: `MFA code sent via ${method}`,
+      message: emailSent 
+        ? `MFA code sent via ${method}` 
+        : `MFA code generated${isDevelopment ? ' (Email not configured - code shown for testing)' : ''}`,
       data: {
         mfa_token_id,
         method,
         expires_at,
-        // In development, return code for testing. Remove in production!
-        code: process.env.NODE_ENV === 'development' ? code : undefined,
+        // Return code in development mode if email wasn't sent or method is not email
+        code: shouldReturnCode ? code : undefined,
+        email_sent: method === 'email' ? emailSent : undefined,
+        ...(isDevelopment && method === 'email' && !emailSent ? {
+          warning: "Email service not configured. Configure EMAIL_USER and EMAIL_PASS in .env file."
+        } : {})
       },
     });
   } catch (error) {
@@ -603,6 +719,84 @@ router.get("/status/:user_id", async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Server error retrieving MFA status",
+      error: error.message,
+    });
+  }
+});
+
+// GET /api/mfa/test-email - Test email configuration
+router.get("/test-email", async (req, res) => {
+  try {
+    const { sendMFACode, testEmailConfig } = await import('../utils/emailService.js');
+    
+    // Check environment variables first
+    const envCheck = {
+      EMAIL_USER: process.env.EMAIL_USER ? 'SET (' + process.env.EMAIL_USER.substring(0, 3) + '***)' : 'NOT SET',
+      EMAIL_PASS: process.env.EMAIL_PASS ? 'SET (' + process.env.EMAIL_PASS.length + ' chars)' : 'NOT SET',
+      NODE_ENV: process.env.NODE_ENV || 'not set',
+    };
+    
+    console.log('[MFA Test] Environment check:', envCheck);
+    
+    // Test email configuration
+    const configTest = await testEmailConfig();
+    
+    if (!configTest.success) {
+      return res.status(400).json({
+        success: false,
+        message: "Email service not configured",
+        error: configTest.error,
+        environment: envCheck,
+        instructions: {
+          step1: "Create or update .env file in backend folder",
+          step2: "Add EMAIL_USER=your-email@gmail.com",
+          step3: "Add EMAIL_PASS=your-16-character-app-password",
+          step4: "Restart the server after updating .env"
+        }
+      });
+    }
+
+    // Try sending a test email
+    const testEmail = req.query.email || process.env.EMAIL_USER;
+    if (!testEmail) {
+      return res.status(400).json({
+        success: false,
+        message: "Please provide an email address to test. Add ?email=your-email@gmail.com to the URL",
+        environment: envCheck,
+      });
+    }
+
+    const testCode = '123456';
+    const emailResult = await sendMFACode(testEmail, testCode, 'Test User');
+    
+    if (emailResult.success) {
+      res.json({
+        success: true,
+        message: "Test email sent successfully!",
+        data: {
+          configTest: configTest,
+          emailResult: {
+            messageId: emailResult.messageId,
+            sentTo: testEmail,
+          },
+          environment: envCheck
+        }
+      });
+    } else {
+      res.status(500).json({
+        success: false,
+        message: "Email configuration is valid but sending failed",
+        error: emailResult.error,
+        errorCode: emailResult.errorCode,
+        configTest: configTest,
+        environment: envCheck,
+      });
+    }
+  } catch (error) {
+    console.error("Email test error:", error);
+    res.status(500).json({
+      success: false,
+      message: "Server error during email test",
       error: error.message,
     });
   }

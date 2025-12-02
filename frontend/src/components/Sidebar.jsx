@@ -111,6 +111,7 @@ const ROLE_MENU_ITEMS = {
     { id: 'patients', text: 'Patients', icon: <PeopleIcon />, path: '/patient' },
     { id: 'appointments', text: 'Appointments', icon: <CalendarIcon />, path: '/appointments' },
     { id: 'clinical-visits', text: 'Clinical Visits', icon: <MedicalServicesIcon />, path: '/clinical-visit' },
+    { id: 'nurse-refill-requests', text: 'Refill Pickups', icon: <MedicationIcon />, path: '/nurse-refill-requests' },
     { id: 'inventory', text: 'Inventory', icon: <InventoryIcon />, path: '/inventory' },
     { id: 'prescriptions', text: 'Prescriptions', icon: <DescriptionIcon />, path: '/prescriptions' },
     { id: 'medication-management', text: 'Medication Management', icon: <MedicationIcon />, path: '/medication-management' },

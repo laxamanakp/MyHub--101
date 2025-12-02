@@ -1917,14 +1917,27 @@ const MedicationReminders = () => {
             <div style={{ marginBottom: '15px' }}>
               <label
                 style={{
-                  display: 'block',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
                   marginBottom: '5px',
                   fontWeight: 'bold',
                   color: '#A31D1D',
                 }}
               >
+                <Clock size={18} />
                 Reminder Time <span style={{ color: 'red' }}>*</span>
               </label>
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#6c757d',
+                  marginBottom: '8px',
+                  lineHeight: '1.4',
+                }}
+              >
+                Set a custom time for this medication. Each medication can have a different reminder time.
+              </div>
               <input
                 type="time"
                 value={newReminder.reminder_time}
@@ -1936,11 +1949,32 @@ const MedicationReminders = () => {
                 }
                 style={{
                   width: '100%',
-                  padding: '8px 12px',
-                  border: '1px solid #ced4da',
+                  padding: '10px 12px',
+                  border: '2px solid #A31D1D',
                   borderRadius: '4px',
+                  fontSize: '14px',
+                  backgroundColor: '#fff',
+                  transition: 'border-color 0.2s',
+                }}
+                onFocus={(e) => {
+                  e.target.style.borderColor = '#A31D1D';
+                  e.target.style.boxShadow = '0 0 0 3px rgba(163, 29, 29, 0.1)';
+                }}
+                onBlur={(e) => {
+                  e.target.style.borderColor = '#A31D1D';
+                  e.target.style.boxShadow = 'none';
                 }}
               />
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#6c757d',
+                  marginTop: '6px',
+                  fontStyle: 'italic',
+                }}
+              >
+                Default is 9:00 AM, but you can change it to any time that works for you.
+              </div>
             </div>
 
             <div style={{ marginBottom: '15px' }}>
@@ -2213,14 +2247,27 @@ const MedicationReminders = () => {
             <div style={{ marginBottom: '15px' }}>
               <label
                 style={{
-                  display: 'block',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
                   marginBottom: '5px',
                   fontWeight: 'bold',
                   color: '#A31D1D',
                 }}
               >
+                <Clock size={18} />
                 Reminder Time <span style={{ color: 'red' }}>*</span>
               </label>
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#6c757d',
+                  marginBottom: '8px',
+                  lineHeight: '1.4',
+                }}
+              >
+                Set a custom time for this medication. Each medication can have a different reminder time.
+              </div>
               <input
                 type="time"
                 value={editingReminder.reminder_time || editingReminder.time || '09:00'}
@@ -2232,11 +2279,32 @@ const MedicationReminders = () => {
                 }
                 style={{
                   width: '100%',
-                  padding: '8px 12px',
-                  border: '1px solid #ced4da',
+                  padding: '10px 12px',
+                  border: '2px solid #A31D1D',
                   borderRadius: '4px',
+                  fontSize: '14px',
+                  backgroundColor: '#fff',
+                  transition: 'border-color 0.2s',
+                }}
+                onFocus={(e) => {
+                  e.target.style.borderColor = '#A31D1D';
+                  e.target.style.boxShadow = '0 0 0 3px rgba(163, 29, 29, 0.1)';
+                }}
+                onBlur={(e) => {
+                  e.target.style.borderColor = '#A31D1D';
+                  e.target.style.boxShadow = 'none';
                 }}
               />
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#6c757d',
+                  marginTop: '6px',
+                  fontStyle: 'italic',
+                }}
+              >
+                Default is 9:00 AM, but you can change it to any time that works for you.
+              </div>
             </div>
 
             <div style={{ marginBottom: '15px' }}>

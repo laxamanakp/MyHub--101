@@ -47,22 +47,71 @@ const upload = multer({
 // GET /api/lab-files - Get all lab files
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { result_id, search } = req.query;
+    const { result_id, search, patient_id } = req.query;
+    const userRole = (req.user.role || '').toLowerCase();
 
     let query = `
       SELECT 
         lf.*,
         CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
         lr.test_name,
+        lr.patient_id,
         CONCAT(u.full_name) AS uploaded_by_name
       FROM lab_files lf
-      LEFT JOIN lab_results lr ON lf.result_id = lr.result_id
+      INNER JOIN lab_results lr ON lf.result_id = lr.result_id
       LEFT JOIN patients p ON lr.patient_id = p.patient_id
       LEFT JOIN users u ON lf.uploaded_by = u.user_id
       WHERE 1=1
     `;
 
     const params = [];
+
+    // If user is a patient, automatically filter by their patient_id
+    if (userRole === 'patient') {
+      // Get patient_id for the logged-in patient user
+      let patientIdForUser = patient_id; // Use query param if provided
+      
+      if (!patientIdForUser) {
+        // Try to find patient record - check both created_by and email in one query
+        let [patients] = await db.query(`
+          SELECT patient_id FROM patients 
+          WHERE (created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?))
+          AND status = 'active'
+          LIMIT 1
+        `, [req.user.user_id, req.user.user_id]);
+        
+        // If not found with status filter, try without status filter (in case status is different)
+        if (patients.length === 0) {
+          console.log('[Lab Files] No active patient found, trying without status filter...');
+          [patients] = await db.query(`
+            SELECT patient_id FROM patients 
+            WHERE created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?)
+            LIMIT 1
+          `, [req.user.user_id, req.user.user_id]);
+        }
+        
+        if (patients.length > 0) {
+          patientIdForUser = patients[0].patient_id;
+          console.log(`[Lab Files] Found patient_id: ${patientIdForUser} for user: ${req.user.user_id}`);
+        } else {
+          console.error(`[Lab Files] Patient record not found for user: ${req.user.user_id}, email: ${req.user.email}`);
+        }
+      }
+      
+      if (patientIdForUser) {
+        query += ' AND lr.patient_id = ?';
+        params.push(patientIdForUser);
+        console.log(`[Lab Files] Filtering for patient_id: ${patientIdForUser}`);
+      } else {
+        // Patient user without patient_id should not see any records
+        console.log(`[Lab Files] Patient user ${req.user.user_id} has no associated patient_id`);
+        return res.json({ success: true, data: [] });
+      }
+    } else if (patient_id) {
+      // For non-patient users, allow filtering by patient_id if provided
+      query += ' AND lr.patient_id = ?';
+      params.push(patient_id);
+    }
 
     if (result_id) {
       query += ' AND lf.result_id = ?';
@@ -81,7 +130,12 @@ router.get('/', authenticateToken, async (req, res) => {
 
     query += ' ORDER BY lf.uploaded_at DESC';
 
+    console.log(`[Lab Files] Query: ${query}`);
+    console.log(`[Lab Files] Params:`, params);
+    
     const [files] = await db.query(query, params);
+    
+    console.log(`[Lab Files] Found ${files.length} files for user role: ${userRole}`);
 
     // Format the response to match frontend expectations
     const formattedFiles = files.map(file => ({
@@ -89,6 +143,7 @@ router.get('/', authenticateToken, async (req, res) => {
       file_id: file.file_id,
       resultId: file.result_id,
       result_id: file.result_id,
+      patient_id: file.patient_id, // Include patient_id for frontend filtering
       fileName: file.file_name,
       file_name: file.file_name,
       file_path: file.file_path,
@@ -113,28 +168,65 @@ router.get('/', authenticateToken, async (req, res) => {
 // GET /api/lab-files/result/:result_id - Get files for a specific result
 router.get('/result/:result_id', authenticateToken, async (req, res) => {
   try {
-    const [files] = await db.query(
-      `
+    const userRole = (req.user.role || '').toLowerCase();
+    
+    let query = `
       SELECT 
         lf.*,
         CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
         lr.test_name,
+        lr.patient_id,
         CONCAT(u.full_name) AS uploaded_by_name
       FROM lab_files lf
-      LEFT JOIN lab_results lr ON lf.result_id = lr.result_id
+      INNER JOIN lab_results lr ON lf.result_id = lr.result_id
       LEFT JOIN patients p ON lr.patient_id = p.patient_id
       LEFT JOIN users u ON lf.uploaded_by = u.user_id
       WHERE lf.result_id = ?
-      ORDER BY lf.uploaded_at DESC
-      `,
-      [req.params.result_id]
-    );
+    `;
+    
+    const params = [req.params.result_id];
+    
+    // If user is a patient, ensure they can only access files for their own results
+    if (userRole === 'patient') {
+      // Get patient_id for the logged-in patient user
+      let [patients] = await db.query(`
+        SELECT patient_id FROM patients 
+        WHERE (created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?))
+        AND status = 'active'
+        LIMIT 1
+      `, [req.user.user_id, req.user.user_id]);
+      
+      // If not found with status filter, try without status filter
+      if (patients.length === 0) {
+        [patients] = await db.query(`
+          SELECT patient_id FROM patients 
+          WHERE created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?)
+          LIMIT 1
+        `, [req.user.user_id, req.user.user_id]);
+      }
+      
+      if (patients.length > 0) {
+        const patientIdForUser = patients[0].patient_id;
+        query += ' AND lr.patient_id = ?';
+        params.push(patientIdForUser);
+        console.log(`[Lab Files] Filtering result files for patient_id: ${patientIdForUser}`);
+      } else {
+        // Patient user without patient_id should not see any records
+        console.log(`[Lab Files] Patient user ${req.user.user_id} has no associated patient_id`);
+        return res.json({ success: true, data: [] });
+      }
+    }
+    
+    query += ' ORDER BY lf.uploaded_at DESC';
+    
+    const [files] = await db.query(query, params);
 
     const formattedFiles = files.map(file => ({
       id: file.file_id,
       file_id: file.file_id,
       resultId: file.result_id,
       result_id: file.result_id,
+      patient_id: file.patient_id, // Include patient_id for frontend filtering
       fileName: file.file_name,
       file_name: file.file_name,
       file_path: file.file_path,

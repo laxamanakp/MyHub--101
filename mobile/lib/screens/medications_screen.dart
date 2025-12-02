@@ -24,8 +24,15 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
   String? _patientId;
   Map<String, dynamic> _adherenceSummary = {};
   bool _isMarking = false;
+  // Track prescriptions that have been handled (taken or missed) today in-memory
+  Set<String> _handledTodayPrescriptionIds = {};
+  // Track whether today's handled prescription was taken (true) or missed (false)
+  Map<String, bool> _handledTodayStatus = {};
   List<dynamic> _prescriptions = [];
   List<dynamic> _prescribedMedications = [];
+  
+  // Prescription items cache: prescription_id -> prescription data with items
+  Map<String, Map<String, dynamic>> _prescriptionItemsCache = {};
   
   // Refill requests state
   List<dynamic> _myMedications = [];
@@ -104,7 +111,9 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
     final today = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     
     if (_lastCheckedDate != null && _lastCheckedDate != today) {
-      // Day has changed, reload adherence data to reset buttons
+      // Day has changed, reset local handled state and reload adherence data
+      _handledTodayPrescriptionIds.clear();
+      _handledTodayStatus.clear();
       _loadAdherenceData();
       // Reschedule notifications for the new day
       _scheduleNotifications(_reminders);
@@ -159,6 +168,9 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
       // Get notification ID
       final notificationId = _notificationService.getNotificationId(reminderId);
       
+      // Get prescription ID if available
+      final prescriptionId = reminder['prescription_id']?.toString();
+      
       // Schedule notification
       await _notificationService.scheduleMedicationReminder(
         id: notificationId,
@@ -167,6 +179,8 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
         scheduledTime: scheduledTime,
         soundPreference: soundPreference,
         specialInstructions: specialInstructions,
+        reminderId: reminderId,
+        prescriptionId: prescriptionId,
       );
     }
   }
@@ -779,6 +793,15 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
             _prescriptions = prescriptions;
             _extractPrescribedMedications();
           });
+          
+          // Cache prescription items from loaded prescriptions
+          for (var prescription in prescriptions) {
+            final prescriptionMap = Map<String, dynamic>.from(prescription as Map);
+            final prescriptionId = prescriptionMap['prescription_id']?.toString();
+            if (prescriptionId != null && prescriptionMap['items'] != null) {
+              _prescriptionItemsCache[prescriptionId] = prescriptionMap;
+            }
+          }
         }
       } else {
         if (mounted) {
@@ -796,6 +819,46 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
         });
       }
     }
+  }
+  
+  // Load prescription items for a specific prescription
+  Future<void> _loadPrescriptionItems(String prescriptionId) async {
+    // Check cache first
+    if (_prescriptionItemsCache.containsKey(prescriptionId)) {
+      return;
+    }
+    
+    try {
+      final result = await ApiService.getPrescriptionWithItems(prescriptionId);
+      if (result['success'] == true && result['data'] != null) {
+        final prescription = result['data'] as Map<String, dynamic>;
+        if (mounted) {
+          setState(() {
+            _prescriptionItemsCache[prescriptionId] = prescription;
+          });
+        }
+      }
+    } catch (e) {
+      // Error loading prescription items - will be handled gracefully
+      print('Error loading prescription items: $e');
+    }
+  }
+  
+  // Get prescription item for a specific medication in a prescription
+  Map<String, dynamic>? _getPrescriptionItem(String prescriptionId, String medicationName) {
+    final prescription = _prescriptionItemsCache[prescriptionId];
+    if (prescription == null || prescription['items'] == null) {
+      return null;
+    }
+    
+    final items = prescription['items'] as List;
+    for (var item in items) {
+      final itemMap = Map<String, dynamic>.from(item as Map);
+      if (itemMap['medication_name']?.toString().toLowerCase() == medicationName.toLowerCase()) {
+        return itemMap;
+      }
+    }
+    return null;
   }
   
   void _extractPrescribedMedications() {
@@ -911,6 +974,18 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
         _isLoading = false;
       });
       
+      // Load prescription items for reminders with prescription_id
+      final prescriptionIds = normalizedReminders
+          .where((r) => r['prescription_id'] != null)
+          .map((r) => r['prescription_id'].toString())
+          .toSet()
+          .toList();
+      
+      // Load prescription items in parallel
+      await Future.wait(
+        prescriptionIds.map((id) => _loadPrescriptionItems(id)),
+      );
+      
       // Schedule local notifications for active reminders
       _scheduleNotifications(normalizedReminders);
     } catch (e) {
@@ -939,7 +1014,52 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
         return; // Can't update if no reminder ID
       }
 
-      final frequency = reminder['frequency']?.toString().toLowerCase() ?? 'once daily';
+      final prescriptionId = reminder['prescription_id']?.toString();
+      final medicationName = reminder['medication_name']?.toString();
+      
+      // Load prescription items if not cached
+      if (prescriptionId != null && prescriptionId.isNotEmpty) {
+        await _loadPrescriptionItems(prescriptionId);
+      }
+      
+      // Check if prescription has ended
+      if (prescriptionId != null && prescriptionId.isNotEmpty) {
+        if (!_isPrescriptionActive(prescriptionId)) {
+          // Prescription has ended, don't schedule next reminder
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Row(
+                  children: [
+                    Icon(Icons.info_outline, color: Colors.white, size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Prescription has ended. No more reminders will be scheduled.',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
+                ),
+                backgroundColor: Colors.orange,
+                duration: const Duration(seconds: 3),
+              ),
+            );
+          }
+          return;
+        }
+      }
+      
+      // Get prescription item for this medication
+      Map<String, dynamic>? prescriptionItem;
+      if (prescriptionId != null && prescriptionId.isNotEmpty && medicationName != null) {
+        prescriptionItem = _getPrescriptionItem(prescriptionId, medicationName);
+      }
+      
+      // Use frequency from prescription item if available, otherwise use reminder frequency
+      final frequency = prescriptionItem?['frequency']?.toString().toLowerCase() ?? 
+                       reminder['frequency']?.toString().toLowerCase() ?? 
+                       'once daily';
       final currentReminderTime = reminder['reminder_time']?.toString() ?? '09:00:00';
       
       // Parse current reminder time
@@ -1056,6 +1176,202 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
     }
   }
 
+  // Check if prescription is still active (not expired)
+  bool _isPrescriptionActive(String? prescriptionId) {
+    if (prescriptionId == null || prescriptionId.isEmpty) {
+      return true; // If no prescription, assume active
+    }
+    
+    final prescription = _prescriptionItemsCache[prescriptionId];
+    if (prescription == null) {
+      return true; // If not loaded yet, assume active
+    }
+    
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    
+    // Check end_date if available
+    if (prescription['end_date'] != null) {
+      try {
+        final endDate = DateTime.parse(prescription['end_date']);
+        final endDateOnly = DateTime(endDate.year, endDate.month, endDate.day);
+        if (today.isAfter(endDateOnly)) {
+          return false; // Prescription has ended
+        }
+      } catch (e) {
+        // Error parsing date, continue with duration check
+      }
+    }
+    
+    // Check duration_days if available
+    if (prescription['start_date'] != null && prescription['duration_days'] != null) {
+      try {
+        final startDate = DateTime.parse(prescription['start_date']);
+        final startDateOnly = DateTime(startDate.year, startDate.month, startDate.day);
+        final durationDays = prescription['duration_days'] is int
+            ? prescription['duration_days'] as int
+            : int.tryParse(prescription['duration_days'].toString()) ?? 0;
+        
+        if (durationDays > 0) {
+          final endDate = startDateOnly.add(Duration(days: durationDays));
+          if (today.isAfter(endDate)) {
+            return false; // Prescription has ended
+          }
+        }
+      } catch (e) {
+        // Error parsing, assume active
+      }
+    }
+    
+    // Check items for duration_days
+    if (prescription['items'] != null) {
+      final items = prescription['items'] as List;
+      for (var item in items) {
+        final itemMap = Map<String, dynamic>.from(item as Map);
+        if (itemMap['duration_days'] != null && prescription['start_date'] != null) {
+          try {
+            final startDate = DateTime.parse(prescription['start_date']);
+            final startDateOnly = DateTime(startDate.year, startDate.month, startDate.day);
+            final durationDays = itemMap['duration_days'] is int
+                ? itemMap['duration_days'] as int
+                : int.tryParse(itemMap['duration_days'].toString()) ?? 0;
+            
+            if (durationDays > 0) {
+              final endDate = startDateOnly.add(Duration(days: durationDays));
+              if (today.isAfter(endDate)) {
+                return false; // Prescription item has ended
+              }
+            }
+          } catch (e) {
+            // Error parsing, continue
+          }
+        }
+      }
+    }
+    
+    return true; // Prescription is still active
+  }
+  
+  // Get next reminder time based on prescription items frequency
+  DateTime? _getNextReminderTime(Map<String, dynamic> reminder, Map<String, dynamic>? prescriptionItem) {
+    final prescriptionId = reminder['prescription_id']?.toString();
+    if (prescriptionId == null || prescriptionId.isEmpty) {
+      return null; // No prescription, can't calculate
+    }
+    
+    // Check if prescription is still active
+    if (!_isPrescriptionActive(prescriptionId)) {
+      return null; // Prescription has ended
+    }
+    
+    // Get frequency from prescription item if available, otherwise use reminder frequency
+    final frequency = prescriptionItem?['frequency']?.toString().toLowerCase() ?? 
+                     reminder['frequency']?.toString().toLowerCase() ?? 
+                     'once daily';
+    
+    // Get current reminder time
+    final reminderTimeStr = reminder['reminder_time']?.toString() ?? '09:00:00';
+    final timeParts = reminderTimeStr.split(':');
+    if (timeParts.length < 2) return null;
+    
+    final hour = int.tryParse(timeParts[0]) ?? 9;
+    final minute = int.tryParse(timeParts[1]) ?? 0;
+    
+    final now = DateTime.now();
+    final currentReminderTime = DateTime(now.year, now.month, now.day, hour, minute);
+    
+    // Get last taken time from adherence records
+    DateTime? lastTakenTime;
+    if (prescriptionId.isNotEmpty) {
+      final today = DateTime.now();
+      final todayStr = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+      
+      // Find most recent taken record
+      final takenRecords = _adherenceRecords.where((record) {
+        return record['prescription_id']?.toString() == prescriptionId &&
+               (record['taken'] == true || record['taken'] == 1) &&
+               record['adherence_date'] != null;
+      }).toList();
+      
+      if (takenRecords.isNotEmpty) {
+        // Sort by date descending
+        takenRecords.sort((a, b) {
+          final dateA = a['adherence_date']?.toString() ?? '';
+          final dateB = b['adherence_date']?.toString() ?? '';
+          return dateB.compareTo(dateA);
+        });
+        
+        final lastRecord = takenRecords.first;
+        try {
+          final lastDateStr = lastRecord['adherence_date']?.toString();
+          if (lastDateStr != null) {
+            final lastDate = DateTime.parse(lastDateStr);
+            // Use reminder time for that day
+            lastTakenTime = DateTime(lastDate.year, lastDate.month, lastDate.day, hour, minute);
+          }
+        } catch (e) {
+          // Error parsing date
+        }
+      }
+    }
+    
+    // Calculate next reminder time based on frequency
+    DateTime nextReminderTime;
+    
+    if (frequency.contains('twice daily') || frequency.contains('twice a day') || frequency.contains('bid')) {
+      // Twice daily: next dose in 12 hours
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 12));
+      
+      // If next time is in the past, schedule for tomorrow at same time
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else if (frequency.contains('three times') || frequency.contains('tid')) {
+      // Three times daily: next dose in 8 hours
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 8));
+      
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else if (frequency.contains('four times') || frequency.contains('qid')) {
+      // Four times daily: next dose in 6 hours
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 6));
+      
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else if (frequency.contains('every 12 hours')) {
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 12));
+      
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else if (frequency.contains('every 8 hours')) {
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 8));
+      
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else if (frequency.contains('every 6 hours')) {
+      final baseTime = lastTakenTime ?? currentReminderTime;
+      nextReminderTime = baseTime.add(const Duration(hours: 6));
+      
+      if (nextReminderTime.isBefore(now)) {
+        nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+      }
+    } else {
+      // Once daily or default: next reminder tomorrow at same time
+      nextReminderTime = currentReminderTime.add(const Duration(days: 1));
+    }
+    
+    return nextReminderTime;
+  }
+
   Future<void> _loadAdherenceData() async {
     // Get patientId first if not set
     if (_patientId == null) {
@@ -1078,10 +1394,33 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
       if (result['success'] == true) {
         final records = result['data'] ?? [];
         final summary = result['summary'] ?? {};
+
+        // Rebuild today's handled prescription state from records,
+        // but keep anything we've already marked locally to avoid
+        // brief re-enabling due to backend/read timing.
+        final now = DateTime.now();
+        final todayStr =
+            '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+        final handledSet = <String>{..._handledTodayPrescriptionIds};
+        final handledStatus = <String, bool>{..._handledTodayStatus};
+        for (var record in records) {
+          final map = Map<String, dynamic>.from(record as Map);
+          final pid = map['prescription_id']?.toString();
+          final rawDate = map['adherence_date']?.toString() ?? '';
+          final recDateOnly = rawDate.split(' ').first;
+          if (pid != null && pid.isNotEmpty && recDateOnly == todayStr) {
+            handledSet.add(pid);
+            final takenVal = map['taken'];
+            final isTaken = takenVal == true || takenVal == 1;
+            handledStatus[pid] = isTaken;
+          }
+        }
         
         setState(() {
           _adherenceRecords = records;
           _adherenceSummary = summary;
+          _handledTodayPrescriptionIds = handledSet;
+          _handledTodayStatus = handledStatus;
           // Handle both number and string formats for adherence percentage
           final adherenceValue = summary['overall_adherence_percentage'];
           if (adherenceValue != null) {
@@ -1160,6 +1499,15 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
       );
 
       if (result['success'] == true) {
+        // Mark this prescription as handled for today in-memory immediately,
+        // so buttons stay disabled even before the next reload arrives.
+        if (prescriptionId != null && prescriptionId.isNotEmpty) {
+          setState(() {
+            _handledTodayPrescriptionIds.add(prescriptionId);
+            _handledTodayStatus[prescriptionId] = takenBool;
+          });
+        }
+
         // If medication was taken, calculate and schedule next reminder based on frequency
         if (takenBool) {
           await _scheduleNextReminder(reminder);
@@ -2179,8 +2527,14 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
     final todayStr = '${today.year}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
     final todayRecord = prescriptionId != null && prescriptionId.isNotEmpty
         ? _adherenceRecords.firstWhere(
-            (record) => record['prescription_id']?.toString() == prescriptionId && 
-                        record['adherence_date'] == todayStr,
+            (record) {
+              final recPrescriptionId =
+                  record['prescription_id']?.toString() ?? '';
+              final rawDate = record['adherence_date']?.toString() ?? '';
+              final recDateOnly = rawDate.split(' ').first;
+              return recPrescriptionId == prescriptionId &&
+                  recDateOnly == todayStr;
+            },
             orElse: () => {},
           )
         : <String, dynamic>{};
@@ -2311,180 +2665,341 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
                   ],
                 ),
                 SizedBox(height: 16),
-                // Show buttons only if no record exists for today OR if record exists but taken is false (can change to missed)
-                if (todayRecord.isEmpty || (todayRecord.isNotEmpty && todayRecord['taken'] != true && todayRecord['taken'] != 1))
-                  prescriptionId != null && prescriptionId.isNotEmpty
-                      ? GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {}, // Absorb tap to prevent parent InkWell from receiving it
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: ElevatedButton.icon(
-                                  onPressed: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                      ? null
-                                      : () async {
-                                          try {
-                                            await _markAsTaken(reminder, true);
-                                          } catch (e) {
-                                            if (mounted) {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(
-                                                  content: Text('Error marking medication: ${e.toString()}'),
-                                                  backgroundColor: Colors.red,
-                                                  duration: const Duration(seconds: 3),
-                                                ),
-                                              );
-                                            }
-                                          }
-                                        },
-                                  icon: Icon(
-                                    Icons.check_circle, 
-                                    size: 18,
-                                    color: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                        ? Colors.grey
-                                        : Colors.white,
-                                  ),
-                                  label: Text(
-                                    (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1))
-                                        ? 'Already Taken'
-                                        : 'Taken',
-                                  ),
-                                  style: ElevatedButton.styleFrom(
-                                    backgroundColor: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                        ? Colors.grey[300]
-                                        : const Color(0xFF10B981),
-                                    foregroundColor: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                        ? Colors.grey[600]
-                                        : Colors.white,
-                                    padding: EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
+                // Check prescription status and next reminder time
+                Builder(
+                  builder: (context) {
+                    // Check if prescription has ended
+                    final prescriptionEnded = prescriptionId != null && prescriptionId.isNotEmpty
+                        ? !_isPrescriptionActive(prescriptionId)
+                        : false;
+                    
+                    // Check if there are any adherence records at all for this prescription
+                    final hasAnyAdherenceRecordsForPrescription = prescriptionId != null && prescriptionId.isNotEmpty
+                        ? _adherenceRecords.any(
+                            (record) => record['prescription_id']?.toString() == prescriptionId,
+                          )
+                        : false;
+                    
+                    // Get prescription item for this medication
+                    Map<String, dynamic>? prescriptionItem;
+                    if (prescriptionId != null && prescriptionId.isNotEmpty && medicationName != null) {
+                      prescriptionItem = _getPrescriptionItem(prescriptionId, medicationName);
+                    }
+                    
+                    // Calculate next reminder time
+                    final nextReminderTime = _getNextReminderTime(reminder, prescriptionItem);
+                    final now = DateTime.now();
+                    final isBeforeNextReminder = nextReminderTime != null && now.isBefore(nextReminderTime);
+                    
+                    // Determine if today's dose has already been recorded (taken OR missed)
+                    bool todayHasRecord = todayRecord.isNotEmpty;
+                    bool todayIsTaken = false;
+
+                    if (todayRecord.isNotEmpty) {
+                      todayIsTaken =
+                          todayRecord['taken'] == true || todayRecord['taken'] == 1;
+                    } else if (prescriptionId != null &&
+                        _handledTodayStatus.containsKey(prescriptionId)) {
+                      todayHasRecord = true;
+                      todayIsTaken = _handledTodayStatus[prescriptionId] == true;
+                    }
+
+                    final isButtonDisabled = _isMarking ||
+                        todayHasRecord ||
+                        prescriptionEnded ||
+                        (todayRecord.isNotEmpty &&
+                            hasAnyAdherenceRecordsForPrescription &&
+                            isBeforeNextReminder);
+                    
+                    // Get button label and message
+                    String buttonLabel = 'Taken';
+                    String? disabledMessage;
+                    if (prescriptionEnded) {
+                      buttonLabel = 'Prescription Ended';
+                      disabledMessage = 'This prescription has ended.';
+                    } else if (todayRecord.isNotEmpty && hasAnyAdherenceRecordsForPrescription && isBeforeNextReminder && nextReminderTime != null) {
+                      final timeUntilNext = nextReminderTime.difference(now);
+                      final hours = timeUntilNext.inHours;
+                      final minutes = timeUntilNext.inMinutes % 60;
+                      if (hours > 0) {
+                        buttonLabel = 'Next: ${hours}h ${minutes}m';
+                      } else {
+                        buttonLabel = 'Next: ${minutes}m';
+                      }
+                      disabledMessage = 'Next reminder at ${_formatTimeFromString('${nextReminderTime.hour.toString().padLeft(2, '0')}:${nextReminderTime.minute.toString().padLeft(2, '0')}:00')}';
+                    } else if (todayHasRecord) {
+                      buttonLabel = todayIsTaken ? 'Already Taken' : 'Already Missed';
+                    }
+
+                    // Build optional \"next reminder\" message based on database records
+                    String? nextReminderMessage;
+                    if (todayIsTaken && nextReminderTime != null) {
+                      final todayDate = DateTime(now.year, now.month, now.day);
+                      final nextDate = DateTime(
+                        nextReminderTime.year,
+                        nextReminderTime.month,
+                        nextReminderTime.day,
+                      );
+                      final isTomorrow =
+                          nextDate.difference(todayDate).inDays == 1;
+
+                      final timeString = _formatTimeFromString(
+                        '${nextReminderTime.hour.toString().padLeft(2, '0')}:${nextReminderTime.minute.toString().padLeft(2, '0')}:00',
+                      );
+
+                      nextReminderMessage = isTomorrow
+                          ? 'Next reminder tomorrow at $timeString'
+                          : 'Next reminder at $timeString';
+                    }
+
+                    return prescriptionId != null && prescriptionId.isNotEmpty
+                          ? GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () {}, // Absorb tap to prevent parent InkWell from receiving it
+                              child: Column(
+                                children: [
+                                  if (disabledMessage != null && isButtonDisabled) ...[
+                                    Container(
+                                      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                      margin: EdgeInsets.only(bottom: 8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.blue.withOpacity(0.1),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(color: Colors.blue.withOpacity(0.3)),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Icons.schedule, size: 14, color: Colors.blue),
+                                          SizedBox(width: 6),
+                                          Text(
+                                            disabledMessage,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.blue[800],
+                                              fontWeight: FontWeight.w500,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    elevation: 0,
+                                  ],
+                                  Row(
+                                    children: [
+                                      Expanded(
+                                        child: ElevatedButton.icon(
+                                          onPressed: isButtonDisabled
+                                              ? null
+                                              : () async {
+                                                  if (_isMarking) return;
+                                                  try {
+                                                    await _markAsTaken(reminder, true);
+                                                  } catch (e) {
+                                                    if (mounted) {
+                                                      ScaffoldMessenger.of(context).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text('Error marking medication: ${e.toString()}'),
+                                                          backgroundColor: Colors.red,
+                                                          duration: const Duration(seconds: 3),
+                                                        ),
+                                                      );
+                                                    }
+                                                  }
+                                                },
+                                          icon: Icon(
+                                            Icons.check_circle, 
+                                            size: 16,
+                                            color: isButtonDisabled
+                                                ? Colors.grey
+                                                : Colors.white,
+                                          ),
+                                          label: Text(
+                                            buttonLabel,
+                                            style: TextStyle(fontSize: 12),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          style: ElevatedButton.styleFrom(
+                                            backgroundColor: isButtonDisabled
+                                                ? Colors.grey[300]
+                                                : const Color(0xFF10B981),
+                                            foregroundColor: isButtonDisabled
+                                                ? Colors.grey[600]
+                                                : Colors.white,
+                                            padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                            elevation: 0,
+                                          ),
+                                        ),
+                                      ),
+                                      SizedBox(width: 8),
+                                      Expanded(
+                                        child: OutlinedButton.icon(
+                                          onPressed: isButtonDisabled
+                                              ? null
+                                              : () async {
+                                                  if (_isMarking) return;
+                                                  try {
+                                                    await _markAsTaken(reminder, false);
+                                                  } catch (e) {
+                                                    if (mounted) {
+                                                      ScaffoldMessenger.of(context).showSnackBar(
+                                                        SnackBar(
+                                                          content: Text('Error marking medication: ${e.toString()}'),
+                                                          backgroundColor: Colors.red,
+                                                          duration: const Duration(seconds: 3),
+                                                        ),
+                                                      );
+                                                    }
+                                                  }
+                                                },
+                                          icon: Icon(
+                                            Icons.close, 
+                                            size: 16,
+                                            color: isButtonDisabled
+                                                ? Colors.grey
+                                                : Colors.orange,
+                                          ),
+                                          label: Text(
+                                            'Missed',
+                                            style: TextStyle(fontSize: 12),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                          style: OutlinedButton.styleFrom(
+                                            foregroundColor: isButtonDisabled
+                                                ? Colors.grey
+                                                : Colors.orange,
+                                            side: BorderSide(
+                                              color: isButtonDisabled
+                                                  ? Colors.grey
+                                                  : Colors.orange, 
+                                              width: 1.5,
+                                            ),
+                                            padding: EdgeInsets.symmetric(vertical: 12, horizontal: 8),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius: BorderRadius.circular(8),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                ),
-                              ),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: OutlinedButton.icon(
-                                  onPressed: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                      ? null
-                                      : () async {
-                                          try {
-                                            await _markAsTaken(reminder, false);
-                                          } catch (e) {
-                                            if (mounted) {
-                                              ScaffoldMessenger.of(context).showSnackBar(
-                                                SnackBar(
-                                                  content: Text('Error marking medication: ${e.toString()}'),
-                                                  backgroundColor: Colors.red,
-                                                  duration: const Duration(seconds: 3),
-                                                ),
-                                              );
-                                            }
-                                          }
-                                        },
-                                  icon: Icon(
-                                    Icons.close, 
-                                    size: 18,
-                                    color: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                        ? Colors.grey
-                                        : Colors.orange,
-                                  ),
-                                  label: Text('Missed'),
-                                  style: OutlinedButton.styleFrom(
-                                    foregroundColor: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                        ? Colors.grey
-                                        : Colors.orange,
-                                    side: BorderSide(
-                                      color: (_isMarking || (todayRecord.isNotEmpty && (todayRecord['taken'] == true || todayRecord['taken'] == 1)))
-                                          ? Colors.grey
-                                          : Colors.orange, 
-                                      width: 1.5,
+                                  if (nextReminderMessage != null) ...[
+                                    SizedBox(height: 8),
+                                    Container(
+                                      padding: EdgeInsets.symmetric(
+                                          horizontal: 12, vertical: 8),
+                                      decoration: BoxDecoration(
+                                        color: Colors.blue.withOpacity(0.05),
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color:
+                                              Colors.blue.withOpacity(0.3),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Icon(
+                                            Icons.schedule,
+                                            size: 14,
+                                            color: Colors.blue,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              nextReminderMessage,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: Colors.blue[800],
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
-                                    padding: EdgeInsets.symmetric(vertical: 12),
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(8),
+                                  ],
+                                ],
+                              ),
+                            )
+                          : Container(
+                              padding: EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withOpacity(0.1),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Colors.orange.withOpacity(0.3)),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.info_outline, size: 18, color: Colors.orange),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Link to prescription to track adherence',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.orange[800],
+                                      ),
                                     ),
                                   ),
-                                ),
+                                ],
                               ),
-                            ],
-                          ),
-                        )
-                      : Container(
-                          padding: EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.orange.withOpacity(0.1),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: Colors.orange.withOpacity(0.3)),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.info_outline, size: 18, color: Colors.orange),
-                              SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  'Link to prescription to track adherence',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.orange[800],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                            );
+                  },
+                ),
                 if (todayRecord.isEmpty) SizedBox(height: 12),
                 // Edit and Delete buttons
                 Row(
                   children: [
-                    Expanded(
+                    Flexible(
                       child: OutlinedButton.icon(
                         onPressed: () => _showEditReminderModal(reminder),
-                        icon: Icon(Icons.edit, size: 16),
-                        label: Text('Edit', style: TextStyle(fontSize: 13)),
+                        icon: Icon(Icons.edit, size: 14),
+                        label: Text('Edit', style: TextStyle(fontSize: 11)),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Color(0xFF17a2b8),
                           side: BorderSide(color: Color(0xFF17a2b8)),
-                          padding: EdgeInsets.symmetric(vertical: 12),
+                          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                          minimumSize: Size(0, 36),
                         ),
                       ),
                     ),
-                    SizedBox(width: 8),
-                    Expanded(
+                    SizedBox(width: 6),
+                    Flexible(
                       child: OutlinedButton.icon(
                         onPressed: () => _handleDeleteReminder(reminderId),
-                        icon: Icon(Icons.delete, size: 16),
-                        label: Text('Delete', style: TextStyle(fontSize: 13)),
+                        icon: Icon(Icons.delete, size: 14),
+                        label: Text('Delete', style: TextStyle(fontSize: 11)),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.red,
                           side: BorderSide(color: Colors.red),
-                          padding: EdgeInsets.symmetric(vertical: 12),
+                          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                          minimumSize: Size(0, 36),
                         ),
                       ),
                     ),
-                    SizedBox(width: 8),
-                    Expanded(
+                    SizedBox(width: 6),
+                    Flexible(
                       child: OutlinedButton.icon(
                         onPressed: () => _toggleReminderActive(reminder),
                         icon: Icon(
                           (reminder['active'] == true || reminder['active'] == 1)
                               ? Icons.pause
                               : Icons.play_arrow,
-                          size: 16,
+                          size: 14,
                         ),
                         label: Text(
                           (reminder['active'] == true || reminder['active'] == 1)
                               ? 'Pause'
                               : 'Resume',
-                          style: TextStyle(fontSize: 13),
+                          style: TextStyle(fontSize: 11),
                         ),
                         style: OutlinedButton.styleFrom(
                           foregroundColor: Colors.grey[700],
                           side: BorderSide(color: Colors.grey[700]!),
-                          padding: EdgeInsets.symmetric(vertical: 12),
+                          padding: EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+                          minimumSize: Size(0, 36),
                         ),
                       ),
                     ),
@@ -3144,7 +3659,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
       _medicationName = reminder['medication_name'] ?? '';
       _medicationNameController.text = _medicationName;
       _dosageController.text = reminder['dosage'] ?? '';
-      _selectedFrequency = reminder['frequency'] ?? 'daily';
+      _selectedFrequency = _normalizeFrequency(reminder['frequency']?.toString());
       _specialInstructionsController.text = reminder['special_instructions'] ?? '';
       _selectedSoundPreference = reminder['sound_preference'] ?? 'default';
       _isActive = reminder['active'] == true || reminder['active'] == 1;
@@ -3245,6 +3760,41 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
               fontSize: 14,
               fontWeight: FontWeight.w600,
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAlreadyTakenModal(BuildContext context, String? nextReminderMessage) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Already taken'),
+        content: Text(
+          nextReminderMessage ??
+              'You have already marked this medication as taken for today.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showInfoModal(BuildContext context, String message) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Information'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('OK'),
           ),
         ],
       ),
@@ -3460,7 +4010,7 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
             if (medication.isNotEmpty && mounted && !_controllersDisposed) {
               setState(() {
                 _dosageController.text = medication['dosage'] ?? '';
-                _selectedFrequency = medication['frequency'] ?? 'daily';
+                _selectedFrequency = _normalizeFrequency(medication['frequency']?.toString());
                 _selectedPrescriptionId = medication['prescription_id']?.toString();
               });
             }
@@ -3540,10 +4090,44 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
     );
   }
   
+  // Normalize frequency value to match dropdown items
+  String _normalizeFrequency(String? frequency) {
+    if (frequency == null || frequency.isEmpty) return 'daily';
+    
+    final normalized = frequency.trim().toLowerCase();
+    
+    // Map various frequency formats to dropdown values
+    if (normalized.contains('once') || normalized == 'daily' || normalized == 'once daily') {
+      return 'daily';
+    } else if (normalized.contains('twice') || normalized == 'twice daily' || normalized == 'bid') {
+      return 'twice daily';
+    } else if (normalized.contains('three') || normalized == 'three times daily' || normalized == 'tid') {
+      return 'three times daily';
+    } else if (normalized.contains('weekly') || normalized == 'weekly') {
+      return 'weekly';
+    }
+    
+    // Default to daily if no match
+    return 'daily';
+  }
+
   Widget _buildFrequencyField() {
+    // Ensure the selected frequency matches one of the dropdown values
+    final normalizedFrequency = _normalizeFrequency(_selectedFrequency);
+    if (normalizedFrequency != _selectedFrequency) {
+      // Update if different (but don't trigger setState in build)
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && normalizedFrequency != _selectedFrequency) {
+          setState(() {
+            _selectedFrequency = normalizedFrequency;
+          });
+        }
+      });
+    }
+    
     return DropdownButtonFormField<String>(
       decoration: InputDecoration(labelText: 'Frequency *'),
-      value: _selectedFrequency,
+      value: normalizedFrequency,
       items: const [
         DropdownMenuItem(value: 'daily', child: Text('Daily')),
         DropdownMenuItem(value: 'twice daily', child: Text('Twice Daily')),
@@ -3568,14 +4152,48 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Info box explaining time customization
+        Container(
+          padding: EdgeInsets.all(12),
+          margin: EdgeInsets.only(bottom: 12),
+          decoration: BoxDecoration(
+            color: Color(0xFFA31D1D).withOpacity(0.1),
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: Color(0xFFA31D1D).withOpacity(0.3),
+              width: 1,
+            ),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.info_outline,
+                size: 18,
+                color: Color(0xFFA31D1D),
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Set a custom time for this medication reminder',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Color(0xFFA31D1D),
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
         TextFormField(
           controller: timeController,
           decoration: InputDecoration(
             labelText: 'Reminder Time *',
             hintText: 'e.g., 9:00 AM or 14:30',
-            prefixIcon: Icon(Icons.access_time),
+            prefixIcon: Icon(Icons.access_time, color: Color(0xFFA31D1D)),
             suffixIcon: IconButton(
-              icon: Icon(Icons.schedule),
+              icon: Icon(Icons.schedule, color: Color(0xFFA31D1D)),
               onPressed: () async {
                 final TimeOfDay? picked = await showTimePicker(
                   context: context,
@@ -3595,7 +4213,19 @@ class _MedicationsScreenState extends State<MedicationsScreen> with SingleTicker
                 }
               },
             ),
-            helperText: 'Tap the clock icon to use time picker, or type time (e.g., 9:00 AM)',
+            helperText: 'Each medication can have a different reminder time. Tap the clock icon or type your preferred time (e.g., 9:00 AM, 2:30 PM). Default is 9:00 AM but you can change it.',
+            helperMaxLines: 3,
+            focusedBorder: OutlineInputBorder(
+              borderSide: BorderSide(color: Color(0xFFA31D1D), width: 2),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderSide: BorderSide(color: Color(0xFFA31D1D).withOpacity(0.5), width: 1.5),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
           ),
           validator: (value) {
             if (value == null || value.isEmpty) {

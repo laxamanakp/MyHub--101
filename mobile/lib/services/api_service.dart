@@ -563,6 +563,26 @@ class ApiService {
     }
   }
   
+  // Get prescription by ID with items
+  static Future<Map<String, dynamic>> getPrescriptionWithItems(String prescriptionId) async {
+    try {
+      final headers = await getHeaders();
+      final response = await http.get(
+        Uri.parse('$baseUrl/prescriptions/$prescriptionId'),
+        headers: headers,
+      );
+      
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        return {'success': true, 'data': data['data'] ?? data};
+      }
+      
+      return {'success': false, 'message': 'Failed to fetch prescription'};
+    } catch (e) {
+      return {'success': false, 'message': 'Connection error: ${e.toString()}'};
+    }
+  }
+  
   // Get lab results
   static Future<Map<String, dynamic>> getLabResults({String? patientId}) async {
     try {

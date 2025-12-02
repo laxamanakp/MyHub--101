@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../services/socket_service.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'dart:convert';
 
 /// Widget that handles medication reminder notifications from Socket.IO
@@ -20,17 +22,40 @@ class MedicationReminderHandler extends StatefulWidget {
 
 class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
   final NotificationService _notificationService = NotificationService();
+  final FlutterTts _flutterTts = FlutterTts();
   Map<String, dynamic>? _activeReminder;
+  Map<String, Map<String, dynamic>> _prescriptionItemsCache = {};
+  bool _isButtonDisabled = false;
+  String? _disabledMessage;
 
   @override
   void initState() {
     super.initState();
     _initializeNotifications();
     _setupSocketListeners();
+    // Configure text-to-speech for medication alerts
+    _flutterTts.setLanguage('en-US');
+    _flutterTts.setSpeechRate(0.5);
+    _flutterTts.setPitch(1.0);
+    _flutterTts.awaitSpeakCompletion(true);
+  }
+
+  @override
+  void dispose() {
+    _flutterTts.stop();
+    super.dispose();
   }
 
   Future<void> _initializeNotifications() async {
     await _notificationService.initialize();
+    // Register callback to handle local notification events
+    _notificationService.setNotificationCallback(_handleLocalNotification);
+  }
+
+  // Handle local notification events (when notification fires)
+  void _handleLocalNotification(Map<String, dynamic> reminderData) {
+    // Use the same handler as Socket.IO events
+    _handleMedicationReminder(reminderData);
   }
 
   void _setupSocketListeners() {
@@ -55,13 +80,48 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
 
   Future<void> _handleMedicationReminder(Map<String, dynamic> reminderData) async {
     final reminderId = reminderData['reminder_id']?.toString() ?? '';
-    final medicationName = reminderData['medication_name']?.toString() ?? 'Medication';
+    final medicationName = reminderData['medication_name']?.toString() ?? 'your medicine';
     final dosage = reminderData['dosage']?.toString() ?? '';
     final soundPreference = reminderData['sound_preference']?.toString() ?? 'default';
     final specialInstructions = reminderData['special_instructions']?.toString();
+    final prescriptionId = reminderData['prescription_id']?.toString();
+
+    // Load prescription items if available
+    if (prescriptionId != null && prescriptionId.isNotEmpty) {
+      await _loadPrescriptionItems(prescriptionId);
+    }
+
+    // Before playing sound or showing modal, check DB in real time:
+    // if there is already an adherence record for today (taken or missed),
+    // skip this reminder entirely.
+    final shouldSkip = await _shouldSkipReminderForToday(prescriptionId);
+    if (shouldSkip) {
+      return;
+    }
+
+    // Check if button should be disabled
+    await _checkButtonState(prescriptionId, medicationName, reminderData);
 
     // Play alarm sound
     await _notificationService.playAlarmSound(soundPreference);
+
+    // Speak medication reminder using TTS (only on platforms where TTS is supported)
+    if (!kIsWeb) {
+      try {
+        final String spokenMedName =
+            (medicationName.isNotEmpty ? medicationName : 'your medicine');
+        final String spokenDosage =
+            dosage.isNotEmpty ? ' $dosage' : '';
+        final String message =
+            'Drink your medicine now. Please take $spokenMedName$spokenDosage.';
+
+        await _flutterTts.stop();
+        await _flutterTts.speak(message);
+      } catch (e) {
+        // If TTS fails, just log and continue with normal flow
+        debugPrint('Error speaking medication reminder: $e');
+      }
+    }
 
     // Store active reminder
     setState(() {
@@ -70,13 +130,199 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
         'medication_name': medicationName,
         'dosage': dosage,
         'special_instructions': specialInstructions,
-        'prescription_id': reminderData['prescription_id']?.toString(),
+        'prescription_id': prescriptionId,
+        'frequency': reminderData['frequency']?.toString(),
+        'reminder_time': reminderData['reminder_time']?.toString(),
       };
     });
 
-    // Show modal dialog
+    // Show simple modal dialog
     if (mounted) {
       _showMedicationReminderModal();
+    }
+  }
+
+  /// Check the database in real time to see if today's dose for this
+  /// prescription has already been recorded (taken or missed).
+  /// If there is any adherence record for today for this prescription,
+  /// we skip playing the alarm and showing the modal.
+  Future<bool> _shouldSkipReminderForToday(String? prescriptionId) async {
+    if (prescriptionId == null || prescriptionId.isEmpty) {
+      return false; // Cannot match adherence without prescription link
+    }
+
+    try {
+      // Get current user to determine patientId
+      final userResult = await ApiService.getCurrentUser();
+      if (userResult['success'] != true || userResult['user'] == null) {
+        return false;
+      }
+
+      final user = userResult['user'];
+      final patientId = user['patient_id'] ??
+          user['patient']?['patient_id'] ??
+          user['user_id'];
+
+      if (patientId == null) {
+        return false;
+      }
+
+      // Fetch adherence records for this patient in real time
+      final adherenceResult =
+          await ApiService.getMedicationAdherence(patientId: patientId.toString());
+
+      if (adherenceResult['success'] != true) {
+        return false;
+      }
+
+      final List<dynamic> records = adherenceResult['data'] ?? [];
+
+      final now = DateTime.now();
+      final todayStr =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+
+      // Check if there is any record for this prescription and today's date
+      final alreadyRecorded = records.any((record) {
+        final map = Map<String, dynamic>.from(record as Map);
+        final recPrescriptionId = map['prescription_id']?.toString();
+        final rawDate = map['adherence_date']?.toString() ?? '';
+        final recDateOnly = rawDate.split(' ').first;
+        if (recPrescriptionId != prescriptionId || recDateOnly != todayStr) {
+          return false;
+        }
+        // Any record (taken true/false) counts as already handled
+        return true;
+      });
+
+      return alreadyRecorded;
+    } catch (e) {
+      // On any error, do not skip the reminder (fail open)
+      debugPrint('Error checking adherence before reminder: $e');
+      return false;
+    }
+  }
+  
+  // Load prescription items for a specific prescription
+  Future<void> _loadPrescriptionItems(String prescriptionId) async {
+    // Check cache first
+    if (_prescriptionItemsCache.containsKey(prescriptionId)) {
+      return;
+    }
+    
+    try {
+      final result = await ApiService.getPrescriptionWithItems(prescriptionId);
+      if (result['success'] == true && result['data'] != null) {
+        final prescription = result['data'] as Map<String, dynamic>;
+        if (mounted) {
+          setState(() {
+            _prescriptionItemsCache[prescriptionId] = prescription;
+          });
+        }
+      }
+    } catch (e) {
+      // Error loading prescription items - will be handled gracefully
+      print('Error loading prescription items: $e');
+    }
+  }
+  
+  // Check if prescription is still active
+  bool _isPrescriptionActive(String? prescriptionId) {
+    if (prescriptionId == null || prescriptionId.isEmpty) {
+      return true; // If no prescription, assume active
+    }
+    
+    final prescription = _prescriptionItemsCache[prescriptionId];
+    if (prescription == null) {
+      return true; // If not loaded yet, assume active
+    }
+    
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    
+    // Check end_date if available
+    if (prescription['end_date'] != null) {
+      try {
+        final endDate = DateTime.parse(prescription['end_date']);
+        final endDateOnly = DateTime(endDate.year, endDate.month, endDate.day);
+        if (today.isAfter(endDateOnly)) {
+          return false; // Prescription has ended
+        }
+      } catch (e) {
+        // Error parsing date, continue with duration check
+      }
+    }
+    
+    // Check duration_days if available
+    if (prescription['start_date'] != null && prescription['duration_days'] != null) {
+      try {
+        final startDate = DateTime.parse(prescription['start_date']);
+        final startDateOnly = DateTime(startDate.year, startDate.month, startDate.day);
+        final durationDays = prescription['duration_days'] is int
+            ? prescription['duration_days'] as int
+            : int.tryParse(prescription['duration_days'].toString()) ?? 0;
+        
+        if (durationDays > 0) {
+          final endDate = startDateOnly.add(Duration(days: durationDays));
+          if (today.isAfter(endDate)) {
+            return false; // Prescription has ended
+          }
+        }
+      } catch (e) {
+        // Error parsing, assume active
+      }
+    }
+    
+    // Check items for duration_days
+    if (prescription['items'] != null) {
+      final items = prescription['items'] as List;
+      for (var item in items) {
+        final itemMap = Map<String, dynamic>.from(item as Map);
+        if (itemMap['duration_days'] != null && prescription['start_date'] != null) {
+          try {
+            final startDate = DateTime.parse(prescription['start_date']);
+            final startDateOnly = DateTime(startDate.year, startDate.month, startDate.day);
+            final durationDays = itemMap['duration_days'] is int
+                ? itemMap['duration_days'] as int
+                : int.tryParse(itemMap['duration_days'].toString()) ?? 0;
+            
+            if (durationDays > 0) {
+              final endDate = startDateOnly.add(Duration(days: durationDays));
+              if (today.isAfter(endDate)) {
+                return false; // Prescription item has ended
+              }
+            }
+          } catch (e) {
+            // Error parsing, continue
+          }
+        }
+      }
+    }
+    
+    return true; // Prescription is still active
+  }
+  
+  // Check button state based on prescription and next reminder time
+  Future<void> _checkButtonState(String? prescriptionId, String? medicationName, Map<String, dynamic> reminderData) async {
+    bool isDisabled = false;
+    String? message;
+    
+    // Check if prescription has ended
+    if (prescriptionId != null && prescriptionId.isNotEmpty) {
+      if (!_isPrescriptionActive(prescriptionId)) {
+        isDisabled = true;
+        message = 'This prescription has ended.';
+      }
+    }
+    
+    // Note: We don't check next reminder time in the handler modal
+    // because the reminder is already triggered, so the user should be able to mark it as taken
+    // The button disable logic for "next reminder time" is handled in the medications screen
+    
+    if (mounted) {
+      setState(() {
+        _isButtonDisabled = isDisabled;
+        _disabledMessage = message;
+      });
     }
   }
 
@@ -90,234 +336,138 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
         return PopScope(
           canPop: false, // Prevent back button from closing
           child: AlertDialog(
-            contentPadding: EdgeInsets.fromLTRB(24, 20, 24, 16),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),
             ),
-            title: Row(
-              children: [
-                Icon(Icons.medication, color: Color(0xFFA31D1D), size: 28),
-                SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '💊 Medication Reminder',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF1A1A1A),
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ],
+            title: Text(
+              "It's time to take your medicine now!",
+              style: const TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (_activeReminder!['medication_name'] != null)
                   Text(
-                    'Time to take your medication!',
-                    style: TextStyle(
+                    _activeReminder!['medication_name'],
+                    style: const TextStyle(
                       fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF1A1A1A),
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                  SizedBox(height: 16),
-                  Container(
-                    padding: EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Color(0xFFA31D1D).withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          _activeReminder!['medication_name'] ?? 'Medication',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Color(0xFFA31D1D),
-                          ),
-                        ),
-                        if (_activeReminder!['dosage'] != null && _activeReminder!['dosage'].toString().isNotEmpty) ...[
-                          SizedBox(height: 8),
-                          Text(
-                            'Dosage: ${_activeReminder!['dosage']}',
-                            style: TextStyle(
-                              fontSize: 14,
-                              color: Colors.grey[700],
-                            ),
-                          ),
-                        ],
-                        if (_activeReminder!['special_instructions'] != null && 
-                            _activeReminder!['special_instructions'].toString().isNotEmpty) ...[
-                          SizedBox(height: 12),
-                          Container(
-                            padding: EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: Colors.orange.withOpacity(0.1),
-                              borderRadius: BorderRadius.circular(8),
-                              border: Border.all(color: Colors.orange.withOpacity(0.3)),
-                            ),
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Icon(Icons.info_outline, size: 18, color: Colors.orange),
-                                SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    _activeReminder!['special_instructions'].toString(),
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: Colors.orange[800],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ],
+                if (_activeReminder!['dosage'] != null &&
+                    _activeReminder!['dosage'].toString().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    'Dosage: ${_activeReminder!['dosage']}',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: Colors.grey[700],
                     ),
                   ),
                 ],
-              ),
+              ],
             ),
             actions: [
-              // Wrap buttons in a column for smaller screens
               LayoutBuilder(
                 builder: (context, constraints) {
+                  final takenLabel =
+                      _isButtonDisabled ? 'Prescription Ended' : 'Taken';
+
+                  final buttons = [
+                    // Cancel -> treat as missed
+                    TextButton(
+                      onPressed: () async {
+                        await _notificationService.stopAlarmSound();
+                        if (mounted) Navigator.of(context).pop();
+                        await _recordAdherence(taken: false);
+                      },
+                      style: TextButton.styleFrom(
+                        foregroundColor: Colors.orange,
+                      ),
+                      child: const Text(
+                        'Cancel',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    ElevatedButton(
+                      onPressed: _isButtonDisabled
+                          ? null
+                          : () async {
+                              await _notificationService.stopAlarmSound();
+                              if (mounted) Navigator.of(context).pop();
+                              await _recordAdherence(taken: true);
+                            },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: _isButtonDisabled
+                            ? Colors.grey[300]
+                            : const Color(0xFF10B981),
+                        foregroundColor: _isButtonDisabled
+                            ? Colors.grey[600]
+                            : Colors.white,
+                      ),
+                      child: Text(
+                        takenLabel,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ];
+
                   if (constraints.maxWidth < 400) {
-                    // Stack buttons vertically on small screens
                     return Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        // Missed button
                         SizedBox(
                           width: double.infinity,
-                          child: TextButton(
-                            onPressed: () async {
-                              await _notificationService.stopAlarmSound();
-                              if (mounted) Navigator.of(context).pop();
-                              await _handleMissed();
-                            },
-                            style: TextButton.styleFrom(
-                              foregroundColor: Colors.orange,
-                              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.close, size: 20),
-                                SizedBox(width: 8),
-                                Text('Missed', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                              ],
-                            ),
-                          ),
+                          child: buttons[0],
                         ),
-                        SizedBox(height: 8),
-                        // Taken button
+                        const SizedBox(height: 8),
                         SizedBox(
                           width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: () async {
-                              await _notificationService.stopAlarmSound();
-                              if (mounted) Navigator.of(context).pop();
-                              await _handleTaken();
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Color(0xFF10B981),
-                              foregroundColor: Colors.white,
-                              padding: EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                              shape: RoundedRectangleBorder(
+                          child: buttons[1],
+                        ),
+                        if (_disabledMessage != null && _isButtonDisabled)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.orange.withOpacity(0.1),
                                 borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: Colors.orange.withOpacity(0.3),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  const Icon(Icons.info_outline,
+                                      size: 16, color: Colors.orange),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _disabledMessage!,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.orange[800],
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(Icons.check_circle, size: 20),
-                                SizedBox(width: 8),
-                                Text('Taken', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-                              ],
-                            ),
                           ),
-                        ),
                       ],
                     );
                   } else {
-                    // Show buttons horizontally on larger screens
                     return Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        // Missed button
-                        Flexible(
-                          child: TextButton(
-                            onPressed: () async {
-                              await _notificationService.stopAlarmSound();
-                              if (mounted) Navigator.of(context).pop();
-                              await _handleMissed();
-                            },
-                            style: TextButton.styleFrom(
-                              foregroundColor: Colors.orange,
-                              padding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.close, size: 18),
-                                SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Missed',
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        SizedBox(width: 8),
-                        // Taken button
-                        Flexible(
-                          child: ElevatedButton(
-                            onPressed: () async {
-                              await _notificationService.stopAlarmSound();
-                              if (mounted) Navigator.of(context).pop();
-                              await _handleTaken();
-                            },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: Color(0xFF10B981),
-                              foregroundColor: Colors.white,
-                              padding: EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                Icon(Icons.check_circle, size: 18),
-                                SizedBox(width: 6),
-                                Flexible(
-                                  child: Text(
-                                    'Taken',
-                                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
+                        buttons[0],
+                        const SizedBox(width: 8),
+                        buttons[1],
                       ],
                     );
                   }
@@ -330,7 +480,7 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
     );
   }
 
-  Future<void> _handleTaken() async {
+  Future<void> _recordAdherence({required bool taken}) async {
     if (_activeReminder == null || !mounted) return;
 
     final reminderId = _activeReminder!['reminder_id']?.toString();
@@ -341,8 +491,14 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
       return;
     }
 
-    // Get patient ID from current user
     try {
+      // Immediately disable buttons in the modal to prevent double taps
+      if (mounted) {
+        setState(() {
+          _isButtonDisabled = true;
+        });
+      }
+
       final userResult = await ApiService.getCurrentUser();
       if (userResult['success'] != true || userResult['user'] == null) {
         if (mounted) _showError('Could not get patient information');
@@ -350,31 +506,58 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
       }
 
       final user = userResult['user'];
-      final patientId = user['patient_id'] ?? 
-                       user['patient']?['patient_id'] ?? 
-                       user['user_id'];
+      final patientId = user['patient_id'] ??
+          user['patient']?['patient_id'] ??
+          user['user_id'];
 
       if (patientId == null || prescriptionId == null || prescriptionId.isEmpty) {
-        if (mounted) _showError('This reminder is not linked to a prescription. Cannot track adherence.');
+        if (mounted) {
+          _showError(
+            'This reminder is not linked to a prescription. Cannot track adherence.',
+          );
+        }
         return;
       }
 
-      // Record adherence
       final now = DateTime.now();
-      final today = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final today =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
       final result = await ApiService.recordMedicationAdherence(
         prescriptionId: prescriptionId,
         patientId: patientId.toString(),
         adherenceDate: today,
-        taken: true,
-        missedReason: null,
+        taken: taken,
+        missedReason: taken ? null : 'Not taken',
       );
 
       if (result['success'] == true) {
-        if (mounted) _showSuccess('✅ Medication marked as taken!');
+        // Notify other parts of the app (e.g. MedicationsScreen) via Socket.IO
+        // so they can refresh adherence data in real time.
+        try {
+          SocketService.socket?.emit('medicationAdherenceUpdated', {
+            'patient_id': patientId.toString(),
+            'prescription_id': prescriptionId,
+            'taken': taken,
+            'adherence_date': today,
+          });
+        } catch (_) {
+          // If emit fails, it's non-fatal; UI will still update on manual refresh.
+        }
+
+        if (mounted) {
+          _showSuccess(
+            taken
+                ? '✅ Medication marked as taken!'
+                : '⚠️ Medication marked as missed.',
+          );
+        }
       } else {
-        if (mounted) _showError(result['message'] ?? 'Failed to record medication');
+        if (mounted) {
+          _showError(
+            result['message'] ?? 'Failed to record medication',
+          );
+        }
       }
     } catch (e) {
       if (mounted) _showError('Error: ${e.toString()}');
@@ -387,61 +570,12 @@ class _MedicationReminderHandlerState extends State<MedicationReminderHandler> {
     }
   }
 
+  Future<void> _handleTaken() async {
+    await _recordAdherence(taken: true);
+  }
+
   Future<void> _handleMissed() async {
-    if (_activeReminder == null || !mounted) return;
-
-    final reminderId = _activeReminder!['reminder_id']?.toString();
-    final prescriptionId = _activeReminder!['prescription_id']?.toString();
-
-    if (reminderId == null || reminderId.isEmpty) {
-      if (mounted) _showError('Reminder ID not found');
-      return;
-    }
-
-    // Get patient ID from current user
-    try {
-      final userResult = await ApiService.getCurrentUser();
-      if (userResult['success'] != true || userResult['user'] == null) {
-        if (mounted) _showError('Could not get patient information');
-        return;
-      }
-
-      final user = userResult['user'];
-      final patientId = user['patient_id'] ?? 
-                       user['patient']?['patient_id'] ?? 
-                       user['user_id'];
-
-      if (patientId == null || prescriptionId == null || prescriptionId.isEmpty) {
-        if (mounted) _showError('This reminder is not linked to a prescription. Cannot track adherence.');
-        return;
-      }
-
-      // Record adherence as missed
-      final now = DateTime.now();
-      final today = '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-
-      final result = await ApiService.recordMedicationAdherence(
-        prescriptionId: prescriptionId,
-        patientId: patientId.toString(),
-        adherenceDate: today,
-        taken: false,
-        missedReason: 'Not taken',
-      );
-
-      if (result['success'] == true) {
-        if (mounted) _showSuccess('⚠️ Medication marked as missed.');
-      } else {
-        if (mounted) _showError(result['message'] ?? 'Failed to record medication');
-      }
-    } catch (e) {
-      if (mounted) _showError('Error: ${e.toString()}');
-    } finally {
-      if (mounted) {
-        setState(() {
-          _activeReminder = null;
-        });
-      }
-    }
+    await _recordAdherence(taken: false);
   }
 
   void _showSuccess(String message) {

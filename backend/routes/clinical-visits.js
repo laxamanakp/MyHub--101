@@ -48,7 +48,6 @@ router.get('/', async (req, res) => {
     `);
     res.json(rows);
   } catch (err) {
-    console.error(err);
     res.status(500).json({ error: 'Failed to fetch visits' });
   }
 });
@@ -122,7 +121,6 @@ router.get('/patient/:patientId', authenticateToken, async (req, res) => {
       count: visits.length
     });
   } catch (err) {
-    console.error('Error fetching patient visits:', err);
     res.status(500).json({
       success: false,
       error: 'Failed to fetch patient visit history'
@@ -173,7 +171,6 @@ router.get('/:id', async (req, res) => {
 
     res.json(visit);
   } catch (err) {
-    console.error(err);
     res.status(500).json({ error: 'Failed to fetch visit' });
   }
 });
@@ -368,8 +365,7 @@ router.post('/', authenticateToken, async (req, res) => {
     try {
       await calculateARPARiskScore(body.patient_id, provider_id, { skipAudit: false });
     } catch (arpaError) {
-      console.error('ARPA auto-calculation error after visit creation:', arpaError);
-      // Don't fail the request if ARPA calculation fails
+      // ARPA auto-calculation error after visit creation (non-fatal)
     }
 
     const [result] = await conn.query(
@@ -382,7 +378,6 @@ router.post('/', authenticateToken, async (req, res) => {
     res.status(201).json(result[0]);
   } catch (err) {
     await conn.rollback();
-    console.error(err);
     res.status(500).json({ error: err.message || 'Failed to create visit' });
   } finally {
     conn.release();
@@ -556,7 +551,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
     res.json(newVisit);
   } catch (err) {
     await conn.rollback();
-    console.error(err);
     res.status(500).json({ error: err.message || 'Failed to update visit' });
   } finally {
     conn.release();
@@ -571,7 +565,6 @@ router.delete('/:id', async (req, res) => {
     ]);
     res.json({ message: 'Visit deleted' });
   } catch (err) {
-    console.error(err);
     res.status(500).json({ error: 'Failed to delete visit' });
   }
 });

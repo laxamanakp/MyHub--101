@@ -3,9 +3,30 @@ import cors from 'cors';
 import http from 'http';
 import { Server } from 'socket.io';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
-// Load environment variables
-dotenv.config();
+// Get current directory (ES modules)
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Load environment variables from backend/.env file
+const envPath = path.resolve(__dirname, '.env');
+const result = dotenv.config({ path: envPath });
+
+if (result.error) {
+  console.warn('⚠️  Warning: Could not load .env file:', result.error.message);
+  console.warn(`   Expected location: ${envPath}`);
+  console.warn('   Make sure you have a .env file in the backend folder.');
+} else {
+  console.log('✅ Environment variables loaded from:', envPath);
+  // Log that email config exists (without showing values)
+  if (process.env.EMAIL_USER && process.env.EMAIL_PASS) {
+    console.log('✅ Email configuration found');
+  } else {
+    console.warn('⚠️  Email configuration missing (EMAIL_USER or EMAIL_PASS not set)');
+  }
+}
 import authRoutes from './routes/auth.js';
 import mfaRoutes from './routes/mfa.js';
 import patientRoutes from './routes/patient.js';

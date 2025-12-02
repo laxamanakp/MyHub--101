@@ -21,3 +21,5 @@ module.exports = function removeConsoleLogs(fileInfo, api) {
   return root.toSource();
 };
 
+
+

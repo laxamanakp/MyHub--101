@@ -606,12 +606,16 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
 
     if (confirmed == true) {
+      // Clear token from secure storage
+      await ApiService.removeToken();
+      
+      // Clear user data from shared preferences
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();
       
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
-          MaterialPageRoute(builder: (context) => Login()),
+          MaterialPageRoute(builder: (context) => const Login()),
           (route) => false,
         );
         

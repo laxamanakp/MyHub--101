@@ -391,6 +391,31 @@ router.post('/', authenticateToken, async (req, res) => {
 
     const prescription_id = uuidv4();
 
+    // Calculate prescription-level duration_days from items (maximum duration)
+    let prescriptionDurationDays = null;
+    if (items && items.length > 0) {
+      const itemDurations = items
+        .map(item => {
+          if (item.duration_days !== null && item.duration_days !== undefined && item.duration_days !== '') {
+            const parsed = parseInt(item.duration_days);
+            if (!isNaN(parsed) && parsed >= 0) {
+              return parsed;
+            }
+          }
+          return null;
+        })
+        .filter(d => d !== null);
+      
+      if (itemDurations.length > 0) {
+        prescriptionDurationDays = Math.max(...itemDurations);
+      }
+    }
+    
+    // Use calculated duration if not provided in request body
+    const finalDurationDays = duration_days !== null && duration_days !== undefined && duration_days !== '' 
+      ? parseInt(duration_days) 
+      : prescriptionDurationDays;
+
     // Insert prescription (D4)
     await connection.query(
       `
@@ -408,7 +433,7 @@ router.post('/', authenticateToken, async (req, res) => {
         prescription_number,
         start_date,
         end_date,
-        duration_days,
+        finalDurationDays,
         notes,
       ]
     );
@@ -417,6 +442,15 @@ router.post('/', authenticateToken, async (req, res) => {
     const prescriptionItems = [];
     for (const item of items) {
       const prescription_item_id = uuidv4();
+
+      // Handle duration_days: preserve 0 and positive numbers, convert null/undefined/empty to null
+      let durationDays = null;
+      if (item.duration_days !== null && item.duration_days !== undefined && item.duration_days !== '') {
+        const parsed = parseInt(item.duration_days);
+        if (!isNaN(parsed) && parsed >= 0) {
+          durationDays = parsed;
+        }
+      }
 
       await connection.query(
         `
@@ -433,7 +467,7 @@ router.post('/', authenticateToken, async (req, res) => {
           item.frequency,
           item.quantity,
           item.instructions || null,
-          item.duration_days || null,
+          durationDays,
         ]
       );
 

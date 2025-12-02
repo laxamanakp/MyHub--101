@@ -97,26 +97,19 @@ const LabTests = () => {
     return localStorage.getItem('token');
   };
 
+  // Helper function to get patient_id from user object
+  const getPatientId = (user) => {
+    if (!user) return null;
+    return user.patient?.patient_id || user.patient_id || null;
+  };
+
   // Get current user
   const getCurrentUser = async () => {
     try {
       const token = getAuthToken();
       if (!token) return;
 
-      // Try to get from localStorage first
-      const userStr = localStorage.getItem('user');
-      if (userStr) {
-        try {
-          const user = JSON.parse(userStr);
-          setCurrentUser(user);
-          setUserRole(user.role?.toLowerCase());
-          return;
-        } catch (e) {
-          console.error('Error parsing user from localStorage:', e);
-        }
-      }
-
-      // If not in localStorage, fetch from API
+      // Always fetch fresh data from API to ensure patient data is up-to-date
       const response = await fetch(`${API_BASE_URL}/auth/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -124,13 +117,56 @@ const LabTests = () => {
       if (response.ok) {
         const data = await response.json();
         if (data.success && data.user) {
-          setCurrentUser(data.user);
-          setUserRole(data.user.role?.toLowerCase());
-          localStorage.setItem('user', JSON.stringify(data.user));
+          let user = data.user;
+          
+          // If patient data is not found in /auth/me, try /profile/me
+          if (user.role?.toLowerCase() === 'patient' && !getPatientId(user)) {
+            try {
+              const profileResponse = await fetch(`${API_BASE_URL}/profile/me`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              
+              if (profileResponse.ok) {
+                const profileData = await profileResponse.json();
+                if (profileData.success && profileData.patient) {
+                  user.patient = profileData.patient;
+                }
+              }
+            } catch (profileError) {
+              console.error('Error fetching profile:', profileError);
+            }
+          }
+          
+          setCurrentUser(user);
+          setUserRole(user.role?.toLowerCase());
+          localStorage.setItem('user', JSON.stringify(user));
+        }
+      } else {
+        // If API fails, try localStorage as fallback
+        const userStr = localStorage.getItem('user');
+        if (userStr) {
+          try {
+            const user = JSON.parse(userStr);
+            setCurrentUser(user);
+            setUserRole(user.role?.toLowerCase());
+          } catch (e) {
+            console.error('Error parsing user from localStorage:', e);
+          }
         }
       }
     } catch (error) {
       console.error('Error fetching current user:', error);
+      // Fallback to localStorage if API fails
+      const userStr = localStorage.getItem('user');
+      if (userStr) {
+        try {
+          const user = JSON.parse(userStr);
+          setCurrentUser(user);
+          setUserRole(user.role?.toLowerCase());
+        } catch (e) {
+          console.error('Error parsing user from localStorage:', e);
+        }
+      }
     }
   };
 
@@ -245,23 +281,17 @@ const LabTests = () => {
         params.append('test_name', testFilter);
 
       // If user is a patient, filter by their patient_id
+      // Note: Backend also automatically filters by patient_id for patient role users,
+      // but we pass it here as well for consistency and explicit filtering
       if (userRole === 'patient' && currentUser) {
-        const patientId = 
-          currentUser.patient?.patient_id ||
-          currentUser.patient_id ||
-          null;
+        const patientId = getPatientId(currentUser);
         
         if (patientId) {
           params.append('patient_id', patientId);
         } else {
-          // Patient user without patient_id should not see any records
-          setToast({
-            message: 'Unable to load lab results: Patient ID not found',
-            type: 'error',
-          });
-          setTestResults([]);
-          setLoading(false);
-          return;
+          // Patient user without patient_id - backend will return empty array
+          // but we can still try to fetch (backend handles the filtering)
+          console.warn('Patient ID not found in currentUser, backend will filter automatically');
         }
       }
 
@@ -322,23 +352,17 @@ const LabTests = () => {
       const params = new URLSearchParams();
       
       // If user is a patient, filter by their patient_id
+      // Note: Backend also automatically filters by patient_id for patient role users,
+      // but we pass it here as well for consistency and explicit filtering
       if (userRole === 'patient' && currentUser) {
-        const patientId = 
-          currentUser.patient?.patient_id ||
-          currentUser.patient_id ||
-          null;
+        const patientId = getPatientId(currentUser);
         
         if (patientId) {
           params.append('patient_id', patientId);
         } else {
-          // Patient user without patient_id should not see any records
-          setToast({
-            message: 'Unable to load lab files: Patient ID not found',
-            type: 'error',
-          });
-          setLabFiles([]);
-          setLoading(false);
-          return;
+          // Patient user without patient_id - backend will return empty array
+          // but we can still try to fetch (backend handles the filtering)
+          console.warn('Patient ID not found in currentUser, backend will filter automatically');
         }
       }
 
@@ -381,7 +405,7 @@ const LabTests = () => {
   };
 
   // Fetch lab orders from API
-  const fetchLabOrders = async () => {
+  const fetchLabOrders = async (statusOverride = null) => {
     try {
       setLoading(true);
       const token = getAuthToken();
@@ -396,27 +420,23 @@ const LabTests = () => {
 
       const params = new URLSearchParams();
       if (searchTerm) params.append('search', searchTerm);
-      if (statusFilter && statusFilter !== 'all')
-        params.append('status', statusFilter);
+      // Use statusOverride if provided, otherwise use statusFilter
+      const statusToUse = statusOverride !== null ? statusOverride : statusFilter;
+      if (statusToUse && statusToUse !== 'all')
+        params.append('status', statusToUse);
 
       // If user is a patient, filter by their patient_id
+      // Note: Backend also automatically filters by patient_id for patient role users,
+      // but we pass it here as well for consistency and explicit filtering
       if (userRole === 'patient' && currentUser) {
-        const patientId = 
-          currentUser.patient?.patient_id ||
-          currentUser.patient_id ||
-          null;
+        const patientId = getPatientId(currentUser);
         
         if (patientId) {
           params.append('patient_id', patientId);
         } else {
-          // Patient user without patient_id should not see any records
-          setToast({
-            message: 'Unable to load lab orders: Patient ID not found',
-            type: 'error',
-          });
-          setLabOrders([]);
-          setLoading(false);
-          return;
+          // Patient user without patient_id - backend will return empty array
+          // but we can still try to fetch (backend handles the filtering)
+          console.warn('Patient ID not found in currentUser, backend will filter automatically');
         }
       }
 
@@ -794,8 +814,11 @@ const LabTests = () => {
         if (patients.length === 0) {
           fetchPatients();
         }
-        // Ensure lab orders exist for the "Lab Order *" dropdown in Add Result
-        if (labOrders.length === 0) {
+        // For Add Result modal, fetch only completed orders for the dropdown
+        if (type === 'addResult') {
+          fetchLabOrders('completed');
+        } else if (labOrders.length === 0) {
+          // For Add Order modal, fetch all orders
           fetchLabOrders();
         }
       }
@@ -1267,11 +1290,7 @@ const LabTests = () => {
 
     // Additional client-side filtering for patients (backend should already filter, but this is a safety measure)
     if (userRole === 'patient' && currentUser) {
-      const patientId =
-        currentUser.patient?.patient_id ||
-        currentUser.patient_id ||
-        currentUser.patientId ||
-        null;
+      const patientId = getPatientId(currentUser);
 
       if (patientId) {
         filtered = filtered.filter((result) => {
@@ -1344,11 +1363,7 @@ const LabTests = () => {
 
     // Additional client-side filtering for patients (backend should already filter, but this is a safety measure)
     if (userRole === 'patient' && currentUser) {
-      const patientId =
-        currentUser.patient?.patient_id ||
-        currentUser.patient_id ||
-        currentUser.patientId ||
-        null;
+      const patientId = getPatientId(currentUser);
 
       if (patientId) {
         filtered = filtered.filter((order) => {
@@ -1383,11 +1398,7 @@ const LabTests = () => {
 
     // Additional client-side filtering for patients (backend should already filter, but this is a safety measure)
     if (userRole === 'patient' && currentUser) {
-      const patientId =
-        currentUser.patient?.patient_id ||
-        currentUser.patient_id ||
-        currentUser.patientId ||
-        null;
+      const patientId = getPatientId(currentUser);
 
       if (patientId) {
         // Filter files by patient_id from the associated result
@@ -2611,7 +2622,7 @@ const LabTests = () => {
                       {labOrders
                         .filter(
                           (o) =>
-                            o.status !== 'completed' && o.status !== 'cancelled'
+                            o.status === 'completed' && o.status !== 'cancelled'
                         )
                         .map((order) => (
                           <option

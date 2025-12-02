@@ -32,23 +32,29 @@ npm install nodemailer
 
 Create or update `.env` file in the `backend` folder:
 
+**IMPORTANT**: If you don't have a `.env` file, copy `env.example` to `.env`:
+
+```bash
+cd backend
+cp env.example .env
+```
+
+Then edit `.env` and add your email configuration:
+
 ```env
 # Email Configuration (Gmail)
-EMAIL_HOST=smtp.gmail.com
-EMAIL_PORT=587
+# IMPORTANT: Use Gmail App Password, not your regular password!
 EMAIL_USER=your-email@gmail.com
 EMAIL_PASS=your-16-character-app-password
-EMAIL_FROM=MyHubCares <your-email@gmail.com>
 ```
 
 **Example**:
 ```env
-EMAIL_HOST=smtp.gmail.com
-EMAIL_PORT=587
 EMAIL_USER=myhubcares@gmail.com
-EMAIL_PASS=abcd efgh ijkl mnop
-EMAIL_FROM=MyHubCares <myhubcares@gmail.com>
+EMAIL_PASS=abcdefghijklmnop
 ```
+
+**Note**: Remove any spaces from the App Password. It should be exactly 16 characters without spaces.
 
 ### Step 4: Restart Server
 
@@ -69,20 +75,51 @@ The email service will automatically:
 
 ## Troubleshooting
 
-### "Email service not configured" warning
-- Check that `.env` file exists in `backend` folder
-- Verify `EMAIL_USER` and `EMAIL_PASS` are set
-- Restart server after adding environment variables
+### "Email service is not configured" error
+**Symptoms**: Error message: "Email service is not configured. Please contact your administrator."
 
-### "Invalid login" error
+**Solutions**:
+1. **Check `.env` file exists**: Make sure you have a `.env` file in the `backend` folder
+   ```bash
+   cd backend
+   ls -la .env  # Should show the file
+   ```
+
+2. **Verify environment variables are set**:
+   ```bash
+   # Check if variables are in .env file
+   cat .env | grep EMAIL
+   ```
+   Should show:
+   ```
+   EMAIL_USER=your-email@gmail.com
+   EMAIL_PASS=your-16-character-app-password
+   ```
+
+3. **Restart server**: After adding/updating `.env` file, restart your backend server
+   ```bash
+   # Stop the server (Ctrl+C) and restart
+   npm start
+   # or
+   npm run dev
+   ```
+
+4. **Check server logs**: Look for `[Email Service]` messages in your console to see what's wrong
+
+### "Invalid login" or "EAUTH" error
 - Make sure you're using **App Password**, not regular password
-- Verify 2-Step Verification is enabled
-- Check that email address is correct
+- Verify 2-Step Verification is enabled on your Google account
+- Check that email address in `EMAIL_USER` is correct
+- Make sure there are no extra spaces in the App Password
 
-### "Connection timeout" error
-- Check internet connection
-- Verify firewall isn't blocking port 587
-- Try using port 465 with `secure: true` (update EMAIL_PORT=465)
+### Development Mode
+**In development mode**, if email is not configured, the system will:
+- Still generate the MFA code
+- Return the code in the API response (for testing)
+- Show the code in an alert on the frontend
+- Log warnings in the console
+
+This allows you to test MFA without configuring email, but **you should configure email for production**.
 
 ### Emails going to Spam
 - Gmail may mark automated emails as spam initially

@@ -13,6 +13,7 @@ const Counseling = () => {
   const [physicians, setPhysicians] = useState([]);
   const [loading, setLoading] = useState(true);
   const [userRole, setUserRole] = useState(null);
+  const [currentUserId, setCurrentUserId] = useState(null);
 
   const [showModal, setShowModal] = useState(false);
   const [showDetailsModal, setShowDetailsModal] = useState(false);
@@ -54,13 +55,15 @@ const Counseling = () => {
     follow_up_reason: '',
   });
 
-  // Determine if current user is a patient (for view-only access)
+  // Determine if current user is a patient (for view-only access) and get user ID
   useEffect(() => {
     try {
       const userStr = localStorage.getItem('user');
       if (userStr) {
         const user = JSON.parse(userStr);
         setUserRole(user.role);
+        setCurrentUserId(user.user_id || user.id);
+        console.log('Current user loaded:', { role: user.role, user_id: user.user_id || user.id });
       }
     } catch (e) {
       console.error('Failed to parse user from localStorage in Counseling page:', e);
@@ -94,10 +97,25 @@ const Counseling = () => {
       if (response.ok) {
         const data = await response.json();
         console.log('Counseling Sessions API Response:', data);
+        console.log('Response status:', response.status);
+        console.log('Data keys:', Object.keys(data));
+        
         if (data.success) {
-          console.log('Loaded counseling sessions:', data.sessions?.length || 0);
-          console.log('Sample session:', data.sessions?.[0]);
-          setSessions(data.sessions || []);
+          // Handle both 'sessions' and 'data' properties for compatibility
+          const sessionsArray = data.sessions || data.data || [];
+          console.log('Loaded counseling sessions:', sessionsArray.length);
+          console.log('User role:', userRole, 'User ID:', currentUserId);
+          if (sessionsArray.length > 0) {
+            console.log('Sample session:', sessionsArray[0]);
+            setSessions(sessionsArray);
+          } else {
+            console.warn('No sessions returned from API, but success=true');
+            console.warn('This might be because:');
+            console.warn('1. You are not an admin and the sessions were created with a different counselor');
+            console.warn('2. You are a patient and no sessions exist for your patient_id');
+            console.warn('3. The sessions exist but don\'t match the role-based filters');
+            setSessions([]);
+          }
         } else {
           console.error('API returned success=false:', data);
           setSessions([]);
@@ -105,11 +123,13 @@ const Counseling = () => {
       } else {
         const errorData = await response.json().catch(() => ({ message: 'Unknown error' }));
         console.error('Failed to load counseling sessions:', response.status, errorData);
+        console.error('Response text:', await response.text().catch(() => 'Could not read response'));
         alert(`Failed to load counseling sessions: ${errorData.message || response.status}`);
         setSessions([]);
       }
     } catch (error) {
       console.error('Error loading counseling sessions:', error);
+      console.error('Error stack:', error.stack);
       setSessions([]);
     } finally {
       setLoading(false);
@@ -236,7 +256,7 @@ const Counseling = () => {
   // Calculate statistics
   const totalSessions = sessions.length;
   const followUpNeeded = sessions.filter(
-    (s) => s.follow_up_required && s.follow_up_date && new Date(s.follow_up_date) <= new Date()
+    (s) => s.follow_up_required && s.follow_up_required !== 0 && s.follow_up_date && new Date(s.follow_up_date) <= new Date()
   ).length;
 
   // Calculate average duration
@@ -310,6 +330,7 @@ const Counseling = () => {
   // Check if follow-up is due
   const isFollowUpDue = (session) => {
     return session.follow_up_required && 
+           session.follow_up_required !== 0 &&
            session.follow_up_date && 
            new Date(session.follow_up_date) <= new Date();
   };
@@ -339,7 +360,12 @@ const Counseling = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     
-    if (!newSession.patient_id || !newSession.counselor_id || !newSession.facility_id || !newSession.session_date || !newSession.session_type) {
+    // For non-admin users, use currentUserId if counselor_id is not set
+    const finalCounselorId = (userRole !== 'admin' && !newSession.counselor_id) 
+      ? (currentUserId || '') 
+      : newSession.counselor_id;
+    
+    if (!newSession.patient_id || !finalCounselorId || !newSession.facility_id || !newSession.session_date || !newSession.session_type) {
       alert('Please fill in all required fields');
       return;
     }
@@ -378,7 +404,7 @@ const Counseling = () => {
           follow_up_required: newSession.follow_up_required || false,
           follow_up_date: newSession.follow_up_required && newSession.follow_up_date ? newSession.follow_up_date : null,
           follow_up_reason: newSession.follow_up_required && newSession.follow_up_reason ? newSession.follow_up_reason : null,
-          counselor_id: newSession.counselor_id || null, // Use selected counselor or current user
+          counselor_id: finalCounselorId || null, // Use selected counselor or current user
         }),
       });
 
@@ -386,10 +412,13 @@ const Counseling = () => {
         const data = await response.json();
         if (data.success) {
           console.log('Successfully created counseling session:', data);
-          await loadSessions();
+          // Reload sessions after a short delay to ensure database consistency
+          setTimeout(async () => {
+            await loadSessions();
+          }, 500);
           setNewSession({
             patient_id: '',
-            counselor_id: '',
+            counselor_id: userRole === 'admin' ? '' : (currentUserId || ''), // Reset to current user if not admin
             facility_id: '',
             session_date: new Date().toISOString().split('T')[0],
             session_type: '',
@@ -420,7 +449,7 @@ const Counseling = () => {
   const handleCancel = () => {
     setNewSession({
       patient_id: '',
-      counselor_id: '',
+      counselor_id: userRole === 'admin' ? '' : (currentUserId || ''), // Auto-select current user if not admin
       facility_id: '',
       session_date: new Date().toISOString().split('T')[0],
       session_type: '',
@@ -433,6 +462,16 @@ const Counseling = () => {
     });
     setShowModal(false);
   };
+
+  // Auto-select current user as counselor when modal opens (if not admin)
+  useEffect(() => {
+    if (showModal && !isPatient && userRole !== 'admin' && currentUserId) {
+      setNewSession(prev => ({
+        ...prev,
+        counselor_id: prev.counselor_id || currentUserId, // Only set if not already set
+      }));
+    }
+  }, [showModal, userRole, currentUserId, isPatient]);
 
   const viewSessionDetails = (sessionId) => {
     const session = sessions.find((s) => {
@@ -930,16 +969,23 @@ const Counseling = () => {
                     </span>
                     <span>💬 {sessionTypeDisplayMap[session.session_type] || session.session_type || 'N/A'}</span>
                     <span>⏱ {getSessionDuration(session) > 0 ? `${getSessionDuration(session)} minutes` : 'N/A'}</span>
-                    {session.follow_up_required && session.follow_up_date && (
+                    {session.follow_up_required && session.follow_up_required !== 0 && (
                       <span>
                         🔄 Follow-up:{' '}
-                        {new Date(session.follow_up_date).toLocaleDateString()}
+                        {session.follow_up_date 
+                          ? new Date(session.follow_up_date).toLocaleDateString() 
+                          : 'Scheduled'}
                       </span>
                     )}
                   </div>
                   {getSessionTopics(session).length > 0 && (
                     <p style={styles.patientTopics}>
                       <strong>Topics:</strong> {getSessionTopics(session).join(', ')}
+                    </p>
+                  )}
+                  {session.follow_up_required && session.follow_up_required !== 0 && session.follow_up_reason && (
+                    <p style={{ ...styles.patientTopics, marginTop: '5px', fontStyle: 'italic', color: '#856404' }}>
+                      <strong>Follow-up Reason:</strong> {session.follow_up_reason}
                     </p>
                   )}
                 </div>
@@ -967,9 +1013,17 @@ const Counseling = () => {
           })
         ) : (
           <div style={{ padding: '20px', textAlign: 'center', color: '#666' }}>
-            {sessions.length === 0 
-              ? 'No counseling sessions found. Check console for API response details.'
-              : `No sessions match your filters. Showing ${sessions.length} total session(s).`}
+            {sessions.length === 0 ? (
+              <div>
+                <p>No counseling sessions found.</p>
+                <p style={{ fontSize: '12px', color: '#999', marginTop: '10px' }}>
+                  Check the browser console for API response details. If you just created a session, 
+                  make sure you selected yourself as the counselor (or you are an admin) to see it.
+                </p>
+              </div>
+            ) : (
+              `No sessions match your filters. Showing ${sessions.length} total session(s).`
+            )}
           </div>
         )}
       </div>
@@ -1006,14 +1060,20 @@ const Counseling = () => {
               <div style={styles.formGroup}>
                 <label style={styles.label} htmlFor="counselor_id">
                   Counselor <span style={{ color: 'red' }}>*</span>
+                  {userRole !== 'admin' && (
+                    <span style={{ fontSize: '12px', color: '#6c757d', marginLeft: '8px', fontWeight: 'normal' }}>
+                      (You will be set as the counselor)
+                    </span>
+                  )}
                 </label>
                 <select
                   id="counselor_id"
                   name="counselor_id"
                   value={newSession.counselor_id}
                   onChange={handleInputChange}
-                  style={styles.select}
+                  style={{ ...styles.select, ...(userRole !== 'admin' ? { backgroundColor: '#f8f9fa', cursor: 'not-allowed' } : {}) }}
                   required
+                  disabled={userRole !== 'admin'}
                 >
                   <option value="">Select Counselor</option>
                   {physicians.map((physician) => (
@@ -1022,6 +1082,11 @@ const Counseling = () => {
                     </option>
                   ))}
                 </select>
+                {userRole !== 'admin' && (
+                  <p style={{ fontSize: '12px', color: '#6c757d', marginTop: '5px', marginBottom: 0 }}>
+                    Note: You can only view sessions where you are the counselor. Make sure you are selected as the counselor.
+                  </p>
+                )}
               </div>
               <div style={styles.formGroup}>
                 <label style={styles.label} htmlFor="facility_id">
@@ -1223,8 +1288,14 @@ const Counseling = () => {
                 <div style={styles.formGroup}>
                   <label style={styles.label}>Session Date</label>
                   <input
-                    type="date"
-                    value={selectedSession.session_date || ''}
+                    type="text"
+                    value={selectedSession.session_date 
+                      ? new Date(selectedSession.session_date).toLocaleDateString('en-US', { 
+                          year: 'numeric', 
+                          month: 'long', 
+                          day: 'numeric' 
+                        })
+                      : 'N/A'}
                     readOnly
                     style={styles.input}
                   />
@@ -1253,7 +1324,10 @@ const Counseling = () => {
                   <label style={styles.label}>Duration</label>
                   <input
                     type="text"
-                    value={`${getSessionDuration(selectedSession)} minutes`}
+                    value={(() => {
+                      const duration = getSessionDuration(selectedSession);
+                      return duration > 0 ? `${duration} minutes` : 'N/A';
+                    })()}
                     readOnly
                     style={styles.input}
                   />
@@ -1300,13 +1374,54 @@ const Counseling = () => {
                   style={styles.textarea}
                 />
               </div>
-              {selectedSession.follow_up_required && (
-                <div style={styles.alertInfo}>
-                  <strong>Follow-up Required:</strong>{' '}
-                  {selectedSession.follow_up_date ? new Date(selectedSession.follow_up_date).toLocaleDateString() : 'N/A'}
+              {selectedSession.follow_up_required && selectedSession.follow_up_required !== 0 && (
+                <div style={{
+                  ...styles.alertInfo,
+                  backgroundColor: '#fff3cd',
+                  border: '1px solid #ffeeba',
+                  color: '#856404',
+                  padding: '15px',
+                  borderRadius: '5px',
+                  marginTop: '20px'
+                }}>
+                  <div style={{ marginBottom: '10px', fontSize: '16px', fontWeight: 'bold' }}>
+                    🔔 Follow-up Required
+                  </div>
+                  {selectedSession.follow_up_date ? (
+                    <div style={{ marginBottom: '10px' }}>
+                      <strong>Follow-up Date:</strong>{' '}
+                      <span style={{ color: '#856404', fontWeight: '500' }}>
+                        {new Date(selectedSession.follow_up_date).toLocaleDateString('en-US', { 
+                          year: 'numeric', 
+                          month: 'long', 
+                          day: 'numeric' 
+                        })}
+                      </span>
+                      {new Date(selectedSession.follow_up_date) <= new Date() && (
+                        <span style={{ 
+                          marginLeft: '10px', 
+                          padding: '2px 8px', 
+                          backgroundColor: '#dc3545', 
+                          color: 'white', 
+                          borderRadius: '3px',
+                          fontSize: '12px',
+                          fontWeight: 'bold'
+                        }}>
+                          DUE
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ marginBottom: '10px', fontStyle: 'italic' }}>
+                      Follow-up date not yet scheduled
+                    </div>
+                  )}
                   {selectedSession.follow_up_reason && (
-                    <div style={{ marginTop: '8px' }}>
-                      <strong>Reason:</strong> {selectedSession.follow_up_reason}
+                    <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #ffeeba' }}>
+                      <strong>Reason for Follow-up:</strong>
+                      <div style={{ marginTop: '5px', padding: '8px', backgroundColor: '#fff', borderRadius: '3px' }}>
+                        {selectedSession.follow_up_reason}
+                      </div>
                     </div>
                   )}
                 </div>

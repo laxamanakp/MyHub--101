@@ -80,6 +80,9 @@ router.get('/', authenticateToken, async (req, res) => {
     }
 
     // Filter by role - non-admin staff see only their sessions
+    // Note: This filter is applied only if the user is not an admin and not a patient
+    // Admins see all sessions, patients see only their own (handled above)
+    // Staff members (physician, case_manager, nurse) see sessions where they are the counselor
     if (req.user.role !== 'admin' && req.user.role !== 'patient') {
       query += ' AND cs.counselor_id = ?';
       params.push(req.user.user_id);
@@ -89,11 +92,16 @@ router.get('/', authenticateToken, async (req, res) => {
 
     const [sessions] = await db.query(query, params);
 
-    res.json({ success: true, sessions, data: sessions }); // Alias for compatibility
+    // Convert follow_up_required from 0 to null for cleaner frontend display
+    const processedSessions = sessions.map(session => ({
+      ...session,
+      follow_up_required: session.follow_up_required === 0 ? null : session.follow_up_required,
+      follow_up_date: session.follow_up_date || null,
+      follow_up_reason: session.follow_up_reason || null,
+    }));
+
+    res.json({ success: true, sessions: processedSessions, data: processedSessions }); // Alias for compatibility
   } catch (err) {
-    console.error('Fetch counseling sessions error:', err);
-    console.error('Error details:', err.message);
-    console.error('Stack:', err.stack);
     res.status(500).json({ success: false, message: 'Server error', error: err.message });
   }
 });
@@ -141,9 +149,16 @@ router.get('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied' });
     }
 
-    res.json({ success: true, session: sessions[0] });
+    // Convert follow_up_required from 0 to null for cleaner frontend display
+    const processedSession = {
+      ...sessions[0],
+      follow_up_required: sessions[0].follow_up_required === 0 ? null : sessions[0].follow_up_required,
+      follow_up_date: sessions[0].follow_up_date || null,
+      follow_up_reason: sessions[0].follow_up_reason || null,
+    };
+
+    res.json({ success: true, session: processedSession });
   } catch (err) {
-    console.error('Fetch counseling session error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -203,7 +218,7 @@ router.post('/', authenticateToken, async (req, res) => {
           session_date,
           session_type,
           session_notes || null,
-          follow_up_required ? 1 : 0,
+          follow_up_required ? 1 : null,
           follow_up_date || null,
           follow_up_reason || null,
         ]
@@ -224,7 +239,7 @@ router.post('/', authenticateToken, async (req, res) => {
             session_date,
             session_type,
             session_notes || null,
-            follow_up_required ? 1 : 0,
+            follow_up_required ? 1 : null,
             follow_up_date || null,
           ]
         );
@@ -254,6 +269,28 @@ router.post('/', authenticateToken, async (req, res) => {
 
     await connection.commit();
 
+    // Fetch the created session with joins to return full data
+    const [createdSessions] = await connection.query(
+      `SELECT 
+        cs.*,
+        CONCAT(p.first_name, ' ', p.last_name) AS patient_name,
+        u.full_name AS counselor_name,
+        f.facility_name
+      FROM counseling_sessions cs
+      LEFT JOIN patients p ON cs.patient_id = p.patient_id
+      LEFT JOIN users u ON cs.counselor_id = u.user_id
+      LEFT JOIN facilities f ON cs.facility_id = f.facility_id
+      WHERE cs.session_id = ?`,
+      [session_id]
+    );
+
+    // Convert follow_up_required from 0 to null for cleaner frontend display
+    if (createdSessions[0]) {
+      createdSessions[0].follow_up_required = createdSessions[0].follow_up_required === 0 ? null : createdSessions[0].follow_up_required;
+      createdSessions[0].follow_up_date = createdSessions[0].follow_up_date || null;
+      createdSessions[0].follow_up_reason = createdSessions[0].follow_up_reason || null;
+    }
+
     // Log audit
     const auditInfo = await getUserInfoForAudit(req.user.user_id);
     await logAudit({
@@ -272,11 +309,10 @@ router.post('/', authenticateToken, async (req, res) => {
     res.json({
       success: true,
       message: 'Counseling session recorded successfully',
-      session: { session_id, patient_id, session_type },
+      session: createdSessions[0] || { session_id, patient_id, session_type },
     });
   } catch (err) {
     await connection.rollback();
-    console.error('Create counseling session error:', err);
     res.status(500).json({ success: false, message: 'Server error', error: err.message });
   } finally {
     connection.release();
@@ -322,7 +358,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
         session_date || sessions[0].session_date,
         session_type || sessions[0].session_type,
         session_notes !== undefined ? session_notes : sessions[0].session_notes,
-        follow_up_required !== undefined ? (follow_up_required ? 1 : 0) : sessions[0].follow_up_required,
+        follow_up_required !== undefined ? (follow_up_required ? 1 : null) : (sessions[0].follow_up_required === 0 ? null : sessions[0].follow_up_required),
         follow_up_date !== undefined ? follow_up_date : sessions[0].follow_up_date,
         follow_up_reason !== undefined ? follow_up_reason : sessions[0].follow_up_reason,
         req.params.id,
@@ -347,7 +383,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
     res.json({ success: true, message: 'Counseling session updated successfully' });
   } catch (err) {
-    console.error('Update counseling session error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });
@@ -388,7 +423,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 
     res.json({ success: true, message: 'Counseling session deleted successfully' });
   } catch (err) {
-    console.error('Delete counseling session error:', err);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 });

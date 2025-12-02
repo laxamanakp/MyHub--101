@@ -17,11 +17,16 @@ const Inventory = ({ socket }) => {
   const [medications, setMedications] = useState([]);
   const [inventoryAlerts, setInventoryAlerts] = useState([]);
   const [showAlerts, setShowAlerts] = useState(false);
+  const [facilities, setFacilities] = useState([]);
+  const [currentUser, setCurrentUser] = useState(null);
+  const [selectedFacilityId, setSelectedFacilityId] = useState('');
 
   useEffect(() => {
     fetchInventory();
     fetchMedications();
     fetchInventoryAlerts();
+    fetchFacilities();
+    getCurrentUser();
   }, []);
 
   // Real-time updates via Socket.IO
@@ -67,10 +72,14 @@ const Inventory = ({ socket }) => {
   };
   
 
-  const fetchInventory = async () => {
+  const fetchInventory = async (facilityId = '') => {
     try {
       setLoading(true);
-      const response = await fetch(`${API_BASE_URL}/inventory`);
+      const url = facilityId
+        ? `${API_BASE_URL}/inventory?facility_id=${encodeURIComponent(facilityId)}`
+        : `${API_BASE_URL}/inventory`;
+
+      const response = await fetch(url);
       const data = await response.json();
 
       if (data.success) {
@@ -108,6 +117,77 @@ const Inventory = ({ socket }) => {
     }
   };
 
+  const fetchFacilities = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      const response = await fetch(`${API_BASE_URL}/facilities?is_active=1`, {
+        headers: {
+          ...(token && { Authorization: `Bearer ${token}` }),
+        },
+      });
+      const data = await response.json();
+
+      let facilitiesArray = [];
+      if (data.success && data.data && Array.isArray(data.data)) {
+        facilitiesArray = data.data;
+      } else if (data.success && data.facilities && Array.isArray(data.facilities)) {
+        facilitiesArray = data.facilities;
+      } else if (Array.isArray(data)) {
+        facilitiesArray = data;
+      } else if (data && typeof data === 'object') {
+        facilitiesArray = data.facilities || data.data || [];
+      }
+
+      // Filter to only active facilities if is_active field exists
+      if (facilitiesArray.length > 0 && facilitiesArray[0].hasOwnProperty('is_active')) {
+        facilitiesArray = facilitiesArray.filter(f => f.is_active === 1 || f.is_active === true);
+      }
+
+      setFacilities(facilitiesArray);
+    } catch (error) {
+      console.error('Error fetching facilities:', error);
+      setToast({
+        message: 'Failed to fetch facilities: ' + error.message,
+        type: 'error',
+      });
+    }
+  };
+
+  const getCurrentUser = async () => {
+    try {
+      const token = localStorage.getItem('token');
+      if (token) {
+        // First try localStorage
+        const userStr = localStorage.getItem('user');
+        if (userStr) {
+          try {
+            const user = JSON.parse(userStr);
+            setCurrentUser(user);
+            return;
+          } catch (e) {
+            console.log('Could not parse user from localStorage');
+          }
+        }
+
+        // Fallback to API
+        const response = await fetch(`${API_BASE_URL}/auth/me`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+        if (response.ok) {
+          const data = await response.json();
+          if (data.success && data.user) {
+            setCurrentUser(data.user);
+            localStorage.setItem('user', JSON.stringify(data.user));
+          }
+        }
+      }
+    } catch (error) {
+      console.error('Error getting current user:', error);
+    }
+  };
+
   // Auto-hide toast after 3 seconds
   useEffect(() => {
     if (toast) {
@@ -142,7 +222,7 @@ const Inventory = ({ socket }) => {
           type: 'success',
         });
         setShowModal(false);
-        fetchInventory(); // Refresh inventory list
+        fetchInventory(selectedFacilityId); // Refresh inventory list
         fetchInventoryAlerts(); // Refresh alerts
       } else {
         throw new Error(data.message);
@@ -182,7 +262,7 @@ const Inventory = ({ socket }) => {
         });
         setShowEditModal(false);
         setEditingItem(null);
-        fetchInventory(); // Refresh inventory list
+        fetchInventory(selectedFacilityId); // Refresh inventory list
         fetchInventoryAlerts(); // Refresh alerts
       } else {
         throw new Error(data.message);
@@ -222,7 +302,7 @@ const Inventory = ({ socket }) => {
         });
         setShowRestockModal(false);
         setRestockingItem(null);
-        fetchInventory(); // Refresh inventory list
+        fetchInventory(selectedFacilityId); // Refresh inventory list
         fetchInventoryAlerts(); // Refresh alerts
       } else {
         throw new Error(data.message);
@@ -254,7 +334,7 @@ const Inventory = ({ socket }) => {
             message: 'Inventory item deleted successfully',
             type: 'success',
           });
-          fetchInventory(); // Refresh inventory list
+          fetchInventory(selectedFacilityId); // Refresh inventory list
         } else {
           throw new Error(data.message);
         }
@@ -631,7 +711,7 @@ const Inventory = ({ socket }) => {
       )}
 
       {/* Search and Filter */}
-      <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
+      <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', flexWrap: 'wrap' }}>
         <div style={{ position: 'relative', flex: 1 }}>
           <Search
             size={18}
@@ -680,6 +760,30 @@ const Inventory = ({ socket }) => {
             <option value="all">All Items</option>
             <option value="low">Low Stock</option>
             <option value="expiring">Expiring Soon</option>
+          </select>
+        </div>
+        {/* Facility Filter */}
+        <div style={{ minWidth: '220px' }}>
+          <select
+            value={selectedFacilityId}
+            onChange={(e) => {
+              const facilityId = e.target.value;
+              setSelectedFacilityId(facilityId);
+              fetchInventory(facilityId);
+            }}
+            style={{
+              padding: '8px 12px',
+              border: '1px solid #ced4da',
+              borderRadius: '4px',
+              width: '100%',
+            }}
+          >
+            <option value="">All Facilities</option>
+            {facilities.map((facility) => (
+              <option key={facility.facility_id} value={facility.facility_id}>
+                {facility.facility_name}
+              </option>
+            ))}
           </select>
         </div>
       </div>
@@ -760,6 +864,17 @@ const Inventory = ({ socket }) => {
                   reorder_level: formData.get('reorder_level'),
                   supplier: formData.get('supplier'),
                 };
+                
+                // Add facility_id if user has permission and facility is selected
+                const userRole = currentUser?.role?.toLowerCase();
+                const allowedRoles = ['admin', 'case_manager', 'nurse'];
+                if (allowedRoles.includes(userRole)) {
+                  const facilityId = formData.get('facility_id');
+                  if (facilityId) {
+                    itemData.facility_id = facilityId;
+                  }
+                }
+                
                 handleUpdateItem(itemData);
               }}
             >
@@ -915,6 +1030,61 @@ const Inventory = ({ socket }) => {
                   }}
                 />
               </div>
+
+              {/* Facility field - only editable by admin, case_manager, and nurse */}
+              {(() => {
+                const userRole = currentUser?.role?.toLowerCase();
+                const allowedRoles = ['admin', 'case_manager', 'nurse'];
+                const canEditFacility = allowedRoles.includes(userRole);
+                
+                return (
+                  <div style={{ marginBottom: '15px' }}>
+                    <label
+                      style={{
+                        display: 'block',
+                        marginBottom: '5px',
+                        fontWeight: 'bold',
+                      }}
+                    >
+                      Facility {canEditFacility && <span style={{ color: 'red' }}>*</span>}
+                    </label>
+                    {canEditFacility ? (
+                      <select
+                        name="facility_id"
+                        required
+                        defaultValue={editingItem.facility_id || ''}
+                        style={{
+                          width: '100%',
+                          padding: '8px',
+                          border: '1px solid #ced4da',
+                          borderRadius: '4px',
+                        }}
+                      >
+                        <option value="">Select a facility</option>
+                        {facilities.map((facility) => (
+                          <option key={facility.facility_id} value={facility.facility_id}>
+                            {facility.facility_name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={editingItem.facility_name || 'N/A'}
+                        disabled
+                        style={{
+                          width: '100%',
+                          padding: '8px',
+                          border: '1px solid #ced4da',
+                          borderRadius: '4px',
+                          background: '#e9ecef',
+                          color: '#6c757d',
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })()}
 
               <div
                 style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}

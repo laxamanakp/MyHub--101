@@ -409,78 +409,154 @@ const RefillRequests = ({ socket }) => {
                       flexWrap: 'wrap',
                       gap: '10px'
                     }}>
-                      {['pending', 'approved', 'ready', 'dispensed'].map((status, index) => {
-                        const isActive = ['pending', 'approved', 'ready', 'dispensed'].indexOf(request.status) >= index;
-                        const isCurrent = request.status === status;
-                        return (
-                          <React.Fragment key={status}>
-                            <div style={{ 
-                              display: 'flex', 
-                              alignItems: 'center', 
-                              gap: '5px',
-                              flex: 1,
-                              minWidth: '120px'
-                            }}>
-                              <div style={{
-                                width: '32px',
-                                height: '32px',
-                                borderRadius: '50%',
-                                background: isActive ? (isCurrent ? '#D84040' : '#28a745') : '#dee2e6',
-                                color: isActive ? 'white' : '#6c757d',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontWeight: 'bold',
-                                fontSize: '14px',
-                                border: isCurrent ? '3px solid #A31D1D' : 'none',
-                                boxShadow: isCurrent ? '0 0 0 3px rgba(216, 64, 64, 0.2)' : 'none',
-                              }}>
-                                {isActive ? (isCurrent ? '✓' : '✓') : index + 1}
-                              </div>
-                              <div style={{ flex: 1 }}>
-                                <div style={{ 
-                                  fontSize: '12px', 
-                                  fontWeight: isCurrent ? 'bold' : 'normal',
-                                  color: isActive ? (isCurrent ? '#D84040' : '#28a745') : '#6c757d'
-                                }}>
-                                  {status === 'pending' ? 'Submitted' : 
-                                   status === 'approved' ? 'Approved' :
-                                   status === 'ready' ? 'Ready' : 'Dispensed'}
-                                </div>
-                                {isCurrent && request.status === 'pending' && (
-                                  <div style={{ fontSize: '10px', color: '#6c757d' }}>
-                                    {new Date(request.submitted_at).toLocaleDateString()}
-                                  </div>
-                                )}
-                                {isCurrent && request.status === 'approved' && request.processed_at && (
-                                  <div style={{ fontSize: '10px', color: '#6c757d' }}>
-                                    {new Date(request.processed_at).toLocaleDateString()}
-                                  </div>
-                                )}
-                                {isCurrent && request.status === 'ready' && request.ready_for_pickup_date && (
-                                  <div style={{ fontSize: '10px', color: '#6c757d' }}>
-                                    {new Date(request.ready_for_pickup_date).toLocaleDateString()}
-                                  </div>
-                                )}
-                                {isCurrent && request.status === 'dispensed' && request.dispensed_at && (
-                                  <div style={{ fontSize: '10px', color: '#6c757d' }}>
-                                    {new Date(request.dispensed_at).toLocaleDateString()}
-                                  </div>
-                                )}
-                              </div>
+                      {/* Step 1: Pending */}
+                      <div style={{ 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '5px',
+                        flex: 1,
+                        minWidth: '120px'
+                      }}>
+                        <div style={{
+                          width: '32px',
+                          height: '32px',
+                          borderRadius: '50%',
+                          background: ['pending', 'approved', 'ready', 'dispensed', 'declined'].includes(request.status) 
+                            ? (request.status === 'pending' ? '#D84040' : '#28a745') 
+                            : '#dee2e6',
+                          color: ['pending', 'approved', 'ready', 'dispensed', 'declined'].includes(request.status) ? 'white' : '#6c757d',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: 'bold',
+                          fontSize: '14px',
+                          border: request.status === 'pending' ? '3px solid #A31D1D' : 'none',
+                          boxShadow: request.status === 'pending' ? '0 0 0 3px rgba(216, 64, 64, 0.2)' : 'none',
+                        }}>
+                          {['pending', 'approved', 'ready', 'dispensed', 'declined'].includes(request.status) ? '✓' : '1'}
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ 
+                            fontSize: '12px', 
+                            fontWeight: request.status === 'pending' ? 'bold' : 'normal',
+                            color: ['pending', 'approved', 'ready', 'dispensed', 'declined'].includes(request.status) 
+                              ? (request.status === 'pending' ? '#D84040' : '#28a745') 
+                              : '#6c757d'
+                          }}>
+                            Pending
+                          </div>
+                          {request.status === 'pending' && request.submitted_at && (
+                            <div style={{ fontSize: '10px', color: '#6c757d' }}>
+                              {new Date(request.submitted_at).toLocaleDateString()}
                             </div>
-                            {index < 3 && (
-                              <div style={{
-                                width: '20px',
-                                height: '2px',
-                                background: isActive && request.status !== status ? '#28a745' : '#dee2e6',
-                                margin: '0 5px',
-                                flex: '0 0 20px'
-                              }} />
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
+                          )}
+                        </div>
+                      </div>
+                      
+                      <div style={{
+                        width: '20px',
+                        height: '2px',
+                        background: ['approved', 'ready', 'dispensed', 'declined'].includes(request.status) ? '#28a745' : '#dee2e6',
+                        margin: '0 5px',
+                        flex: '0 0 20px'
+                      }} />
+                      
+                      {/* Step 2: Approved / Declined */}
+                      <div style={{ 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '5px',
+                        flex: 1,
+                        minWidth: '120px'
+                      }}>
+                        <div style={{
+                          width: '32px',
+                          height: '32px',
+                          borderRadius: '50%',
+                          background: ['approved', 'ready', 'dispensed', 'declined'].includes(request.status)
+                            ? (request.status === 'declined' ? '#dc3545' : '#17a2b8')
+                            : '#dee2e6',
+                          color: ['approved', 'ready', 'dispensed', 'declined'].includes(request.status) ? 'white' : '#6c757d',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontWeight: 'bold',
+                          fontSize: '14px',
+                          border: ['approved', 'ready', 'declined'].includes(request.status) ? '3px solid #A31D1D' : 'none',
+                          boxShadow: ['approved', 'ready', 'declined'].includes(request.status) ? '0 0 0 3px rgba(216, 64, 64, 0.2)' : 'none',
+                        }}>
+                          {['approved', 'ready', 'dispensed', 'declined'].includes(request.status) ? '✓' : '2'}
+                        </div>
+                        <div style={{ flex: 1 }}>
+                          <div style={{ 
+                            fontSize: '12px', 
+                            fontWeight: ['approved', 'ready', 'declined'].includes(request.status) ? 'bold' : 'normal',
+                            color: ['approved', 'ready', 'dispensed', 'declined'].includes(request.status)
+                              ? (request.status === 'declined' ? '#dc3545' : '#17a2b8')
+                              : '#6c757d'
+                          }}>
+                            {request.status === 'declined' ? 'Declined' : 'Approved'}
+                          </div>
+                          {['approved', 'ready', 'declined'].includes(request.status) && request.processed_at && (
+                            <div style={{ fontSize: '10px', color: '#6c757d' }}>
+                              {new Date(request.processed_at).toLocaleDateString()}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      
+                      {/* Only show connector and Step 3 if approved (not declined) */}
+                      {['approved', 'ready', 'dispensed'].includes(request.status) && (
+                        <>
+                          <div style={{
+                            width: '20px',
+                            height: '2px',
+                            background: ['dispensed'].includes(request.status) ? '#28a745' : '#dee2e6',
+                            margin: '0 5px',
+                            flex: '0 0 20px'
+                          }} />
+                          
+                          {/* Step 3: Picked Up */}
+                          <div style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '5px',
+                            flex: 1,
+                            minWidth: '120px'
+                          }}>
+                            <div style={{
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '50%',
+                              background: request.status === 'dispensed' ? '#6f42c1' : '#dee2e6',
+                              color: request.status === 'dispensed' ? 'white' : '#6c757d',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontWeight: 'bold',
+                              fontSize: '14px',
+                              border: request.status === 'dispensed' ? '3px solid #A31D1D' : 'none',
+                              boxShadow: request.status === 'dispensed' ? '0 0 0 3px rgba(216, 64, 64, 0.2)' : 'none',
+                            }}>
+                              {request.status === 'dispensed' ? '✓' : '3'}
+                            </div>
+                            <div style={{ flex: 1 }}>
+                              <div style={{ 
+                                fontSize: '12px', 
+                                fontWeight: request.status === 'dispensed' ? 'bold' : 'normal',
+                                color: request.status === 'dispensed' ? '#6f42c1' : '#6c757d'
+                              }}>
+                                Picked Up
+                              </div>
+                              {request.status === 'dispensed' && request.dispensed_at && (
+                                <div style={{ fontSize: '10px', color: '#6c757d' }}>
+                                  {new Date(request.dispensed_at).toLocaleDateString()}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                   

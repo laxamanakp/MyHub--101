@@ -18,13 +18,6 @@ export const setSocketIO = (socketIO) => {
 // GET /api/appointment-requests - Get all appointment requests with filters
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    console.log('=== GET /api/appointment-requests ===');
-    console.log('Request user:', {
-      user_id: req.user.user_id,
-      role: req.user.role,
-      patient_id: req.user.patient_id
-    });
-    
     const { 
       patient_id, 
       status, 
@@ -32,8 +25,6 @@ router.get('/', authenticateToken, async (req, res) => {
       date_from,
       date_to
     } = req.query;
-
-    console.log('Query parameters:', { patient_id, status, reviewer_id, date_from, date_to });
 
     let query = `
       SELECT 
@@ -58,13 +49,10 @@ router.get('/', authenticateToken, async (req, res) => {
 
     // Role-based filtering
     if (req.user.role === 'patient') {
-      console.log('🔍 User is patient, filtering by patient_id...');
       // Patients only see their own requests
       // Get patient_id from user (look up if not in token)
       let patient_id = req.user.patient_id;
       if (!patient_id) {
-        console.log('Patient ID not in token, looking up patient record for user:', req.user.user_id);
-        
         // Try to find patient record - check both created_by and email in one query
         let [patients] = await db.query(`
           SELECT patient_id FROM patients 
@@ -75,7 +63,6 @@ router.get('/', authenticateToken, async (req, res) => {
         
         // If not found with status filter, try without status filter (in case status is different)
         if (patients.length === 0) {
-          console.log('No active patient found, trying without status filter...');
           [patients] = await db.query(`
             SELECT patient_id FROM patients 
             WHERE created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?)
@@ -85,9 +72,7 @@ router.get('/', authenticateToken, async (req, res) => {
         
         if (patients.length > 0) {
           patient_id = patients[0].patient_id;
-          console.log('✅ Found patient_id for GET request:', patient_id);
         } else {
-          console.error('❌ Patient record not found for user:', req.user.user_id);
           // Return empty array instead of error for GET requests
           return res.json({ success: true, data: [] });
         }
@@ -95,17 +80,13 @@ router.get('/', authenticateToken, async (req, res) => {
       
       query += ' AND ar.patient_id = ?';
       params.push(patient_id);
-      console.log('✅ Added patient_id filter:', patient_id);
     } else if (req.user.role === 'case_manager' || req.user.role === 'admin') {
-      console.log('🔍 User is case_manager/admin, showing all requests (or filtered by patient_id if provided)');
       // Case managers and admins see all requests
       if (patient_id) {
         query += ' AND ar.patient_id = ?';
         params.push(patient_id);
-        console.log('✅ Added patient_id filter for admin/case_manager:', patient_id);
       }
     } else {
-      console.log('❌ User role not authorized:', req.user.role);
       // Other roles see nothing
       return res.json({ success: true, data: [] });
     }
@@ -113,52 +94,32 @@ router.get('/', authenticateToken, async (req, res) => {
     if (status) {
       query += ' AND ar.status = ?';
       params.push(status);
-      console.log('✅ Added status filter:', status);
     }
 
     if (reviewer_id) {
       query += ' AND ar.reviewer_id = ?';
       params.push(reviewer_id);
-      console.log('✅ Added reviewer_id filter:', reviewer_id);
     }
 
     if (date_from) {
       query += ' AND ar.requested_date >= ?';
       params.push(date_from);
-      console.log('✅ Added date_from filter:', date_from);
     }
 
     if (date_to) {
       query += ' AND ar.requested_date <= ?';
       params.push(date_to);
-      console.log('✅ Added date_to filter:', date_to);
     }
 
     query += ' ORDER BY ar.created_at DESC';
 
-    console.log('📊 Executing query:', query);
-    console.log('📊 Query params:', params);
-
     const [requests] = await db.query(query, params);
-
-    console.log('✅ Found', requests.length, 'appointment requests');
-    if (requests.length > 0) {
-      console.log('📋 Sample requests:', requests.slice(0, 3).map(r => ({
-        request_id: r.request_id,
-        patient_id: r.patient_id,
-        patient_name: r.patient_name,
-        status: r.status,
-        requested_date: r.requested_date,
-        requested_time: r.requested_time
-      })));
-    }
 
     res.json({ 
       success: true, 
       data: requests 
     });
   } catch (error) {
-    console.error('Error fetching appointment requests:', error);
     res.status(500).json({ 
       success: false, 
       message: 'Failed to fetch appointment requests',
@@ -215,7 +176,6 @@ router.get('/:id', authenticateToken, async (req, res) => {
       data: request 
     });
   } catch (error) {
-    console.error('Error fetching appointment request:', error);
     res.status(500).json({ 
       success: false, 
       message: 'Failed to fetch appointment request',
@@ -285,8 +245,6 @@ router.post('/', authenticateToken, async (req, res) => {
     // Get patient_id from user
     let patient_id = req.user.patient_id;
     if (!patient_id) {
-      console.log('Patient ID not in token, looking up patient record for user:', req.user.user_id);
-      
       // Try to find patient record - check both created_by and email in one query
       let [patients] = await db.query(`
         SELECT patient_id FROM patients 
@@ -297,7 +255,6 @@ router.post('/', authenticateToken, async (req, res) => {
       
       // If not found with status filter, try without status filter (in case status is different)
       if (patients.length === 0) {
-        console.log('No active patient found, trying without status filter...');
         [patients] = await db.query(`
           SELECT patient_id FROM patients 
           WHERE created_by = ? OR email IN (SELECT email FROM users WHERE user_id = ?)
@@ -307,10 +264,7 @@ router.post('/', authenticateToken, async (req, res) => {
       
       if (patients.length > 0) {
         patient_id = patients[0].patient_id;
-        console.log('✅ Found patient_id:', patient_id);
       } else {
-        console.error('❌ Patient record not found for user:', req.user.user_id);
-        console.error('User details:', { user_id: req.user.user_id, email: req.user.email, role: req.user.role });
         return res.status(400).json({
           success: false,
           message: 'Patient record not found. Please ensure your account is linked to a patient profile.'
@@ -410,7 +364,7 @@ router.post('/', authenticateToken, async (req, res) => {
         }
       }
     } catch (notifError) {
-      console.error('Error sending notifications (non-fatal):', notifError);
+      // Error sending notifications (non-fatal)
     }
 
     // Emit socket event to patient for real-time update
@@ -428,7 +382,6 @@ router.post('/', authenticateToken, async (req, res) => {
       data: created[0]
     });
   } catch (error) {
-    console.error('Error creating appointment request:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to create appointment request',
@@ -471,17 +424,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     }
 
     const request = requests[0];
-    
-    console.log('📋 Request details from database:', {
-      request_id: request.request_id,
-      requested_date: request.requested_date,
-      requested_time: request.requested_time,
-      requested_date_type: typeof request.requested_date,
-      requested_time_type: typeof request.requested_time,
-      status: request.status,
-      facility_id: request.facility_id,
-      provider_id: request.provider_id
-    });
 
     if (request.status !== 'pending') {
       return res.status(400).json({
@@ -491,18 +433,8 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     }
 
     // Build scheduled_start and scheduled_end from requested_date and requested_time
-    console.log('📅 Building scheduled date/time from request:', {
-      requested_date: request.requested_date,
-      requested_time: request.requested_time,
-      request_id: id
-    });
-    
     // Validate that requested_date and requested_time exist
     if (!request.requested_date || !request.requested_time) {
-      console.error('❌ Missing date/time in request:', {
-        requested_date: request.requested_date,
-        requested_time: request.requested_time
-      });
       return res.status(400).json({
         success: false,
         message: 'Request is missing required date/time information'
@@ -513,7 +445,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     // MySQL DATE columns are returned as strings in YYYY-MM-DD format or as Date objects
     let dateStr = request.requested_date;
     if (!dateStr) {
-      console.error('❌ requested_date is null/undefined');
       return res.status(400).json({
         success: false,
         message: 'Request is missing requested_date'
@@ -535,7 +466,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         if (!isNaN(dateObj.getTime())) {
           dateStr = dateObj.toISOString().split('T')[0];
         } else {
-          console.error('❌ Cannot parse date:', dateStr);
           return res.status(400).json({
             success: false,
             message: `Invalid date format: ${request.requested_date}`
@@ -543,7 +473,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         }
       }
     } else {
-      console.error('❌ Date is not a string or Date object:', typeof dateStr, dateStr);
       return res.status(400).json({
         success: false,
         message: `Invalid date type: ${typeof dateStr}`
@@ -554,7 +483,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     // MySQL TIME columns are returned as strings in HH:MM:SS format
     let timeStr = request.requested_time;
     if (!timeStr) {
-      console.error('❌ requested_time is null/undefined');
       return res.status(400).json({
         success: false,
         message: 'Request is missing requested_time'
@@ -577,7 +505,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         // Already has seconds, use as is
         timeStr = timeStr;
       } else {
-        console.error('❌ Invalid time format:', timeStr);
         return res.status(400).json({
           success: false,
           message: `Invalid time format: ${request.requested_time}. Expected HH:MM:SS or HH:MM`
@@ -591,7 +518,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       const seconds = parseInt(finalTimeParts[2], 10);
       
       if (isNaN(hours) || isNaN(minutes) || isNaN(seconds)) {
-        console.error('❌ Invalid time values:', finalTimeParts);
         return res.status(400).json({
           success: false,
           message: `Invalid time values: ${timeStr}`
@@ -600,7 +526,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       
       // Ensure time is in valid range
       if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59) {
-        console.error('❌ Time out of range:', timeStr);
         return res.status(400).json({
           success: false,
           message: `Time out of valid range: ${timeStr}`
@@ -613,7 +538,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       const secs = String(timeStr.getSeconds()).padStart(2, '0');
       timeStr = `${hours}:${minutes}:${secs}`;
     } else {
-      console.error('❌ Time is not a string or Date:', typeof timeStr, timeStr);
       return res.status(400).json({
         success: false,
         message: `Invalid time type: ${typeof timeStr}. Value: ${timeStr}`
@@ -622,19 +546,11 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
     
     // Build datetime string
     const datetimeStr = `${dateStr}T${timeStr}`;
-    console.log('📅 Creating date from:', datetimeStr);
     
     const scheduledStart = new Date(datetimeStr);
     
     // Validate date is valid
     if (isNaN(scheduledStart.getTime())) {
-      console.error('❌ Invalid date created from:', {
-        dateStr,
-        timeStr,
-        datetimeStr,
-        requested_date: request.requested_date,
-        requested_time: request.requested_time
-      });
       return res.status(400).json({
         success: false,
         message: `Invalid date/time combination: ${dateStr} ${timeStr}`,
@@ -647,14 +563,11 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       });
     }
     
-    console.log('✅ Valid date created:', scheduledStart.toISOString());
-    
     const scheduledEnd = new Date(scheduledStart);
     scheduledEnd.setHours(scheduledEnd.getHours() + 1); // Default 1 hour duration
     
     // Validate end date is valid
     if (isNaN(scheduledEnd.getTime())) {
-      console.error('Invalid end date calculated');
       return res.status(400).json({
         success: false,
         message: 'Error calculating appointment end time'
@@ -668,14 +581,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       scheduledStart.toISOString(),
       scheduledEnd.toISOString()
     );
-
-    console.log('🔍 Availability check result:', {
-      available: availabilityCheck.available,
-      requiresSlots: availabilityCheck.requires_slots,
-      availableSlotsCount: availabilityCheck.available_slots?.length || 0,
-      conflictsCount: availabilityCheck.conflicts?.length || 0,
-      doctorConflictsCount: availabilityCheck.doctor_conflicts?.length || 0
-    });
 
     if (!availabilityCheck.available) {
       // Provide more detailed error message
@@ -714,15 +619,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         errorMessage = 'No available slots found for the requested time. Please ensure availability slots are created for this date.';
       }
       
-      console.log('❌ Availability check failed:', {
-        errorMessage,
-        conflictDetails,
-        conflictsCount: availabilityCheck.conflicts?.length || 0,
-        doctorConflictsCount: availabilityCheck.doctor_conflicts?.length || 0,
-        requiresSlots: availabilityCheck.requires_slots,
-        availableSlotsCount: availabilityCheck.available_slots?.length || 0
-      });
-      
       return res.status(400).json({
         success: false,
         message: errorMessage,
@@ -746,18 +642,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
 
       const scheduledStartStr = scheduledStart.toISOString().slice(0, 19).replace('T', ' ');
       const scheduledEndStr = scheduledEnd.toISOString().slice(0, 19).replace('T', ' ');
-
-      console.log('📝 Creating appointment with:', {
-        appointment_id,
-        patient_id: request.patient_id,
-        provider_id: request.provider_id || null,
-        facility_id: request.facility_id,
-        appointment_type: request.appointment_type,
-        scheduled_start: scheduledStartStr,
-        scheduled_end: scheduledEndStr,
-        duration_minutes,
-        booked_by: user_id
-      });
 
       await db.query(`
         INSERT INTO appointments (
@@ -788,10 +672,7 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         user_id
       ]);
 
-      console.log('✅ Appointment created successfully:', appointment_id);
-
       // Update request with appointment_id and status
-      console.log('📝 Updating appointment request:', id);
       await db.query(`
         UPDATE appointment_requests
         SET status = 'approved',
@@ -802,7 +683,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
             updated_at = NOW()
         WHERE request_id = ?
       `, [user_id, review_notes || null, appointment_id, id]);
-      console.log('✅ Appointment request updated successfully');
 
       // Find and book an available slot for this appointment
       const slotDate = request.requested_date;
@@ -812,13 +692,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         startTime = `${startTime}:00`;
       }
       const endTime = `${String(parseInt(startTime.split(':')[0]) + 1).padStart(2, '0')}:00:00`;
-
-      console.log('🔍 Looking for available slot:', {
-        facility_id: request.facility_id,
-        slot_date: slotDate,
-        start_time: startTime,
-        end_time: endTime
-      });
 
       // Find available slot that matches the appointment time
       const [availableSlots] = await db.query(`
@@ -834,8 +707,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         ORDER BY start_time ASC
         LIMIT 1
       `, [request.facility_id, slotDate, startTime, endTime]);
-      
-      console.log('📋 Found', availableSlots.length, 'available slots');
 
       // If slot found, book it
       if (availableSlots.length > 0) {
@@ -859,13 +730,9 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
           // Store provider_id for notification later
           request.provider_id = providerId;
         }
-
-        console.log(`✅ Booked appointment ${appointment_id} into slot ${slot.slot_id}`);
       } else {
         // No slot found - this is OK if slots were truncated or don't exist yet
         // The appointment is still created successfully, just without a slot assignment
-        console.log(`⚠️ No available slot found for appointment ${appointment_id}. This is OK if slots were truncated or not yet created. Appointment created without slot assignment.`);
-        
         // If provider_id was requested but not set, try to find one from doctor_assignments
         if (!request.provider_id) {
           const [assignments] = await db.query(`
@@ -886,31 +753,23 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
               WHERE appointment_id = ?
             `, [providerId, appointment_id]);
             request.provider_id = providerId;
-            console.log(`✅ Assigned provider ${providerId} from doctor_assignments`);
           }
         }
       }
 
       // Update appointment status to confirmed since it's approved
-      console.log('📝 Updating appointment status to confirmed');
       await db.query(`
         UPDATE appointments
         SET status = 'confirmed'
         WHERE appointment_id = ?
       `, [appointment_id]);
-      console.log('✅ Appointment status updated to confirmed');
 
-      console.log('💾 Committing transaction...');
       await db.query('COMMIT');
-      console.log('✅ Transaction committed successfully');
     } catch (error) {
-      console.error('❌ Error in transaction, rolling back:', error);
-      console.error('Error stack:', error.stack);
       try {
         await db.query('ROLLBACK');
-        console.log('✅ Transaction rolled back');
       } catch (rollbackError) {
-        console.error('❌ Error during rollback:', rollbackError);
+        // Error during rollback
       }
       throw error;
     }
@@ -980,7 +839,7 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         }
       }
     } catch (notifError) {
-      console.error('Error sending approval notification (non-fatal):', notifError);
+      // Error sending approval notification (non-fatal)
     }
 
     // Notify case managers about the slot booking (for AvailabilitySlots refresh)
@@ -1013,7 +872,7 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         });
       }
     } catch (notifError) {
-      console.error('Error sending case manager notification (non-fatal):', notifError);
+      // Error sending case manager notification (non-fatal)
     }
 
     // Notify physicians when appointment is approved (only if notify_provider is true)
@@ -1036,19 +895,9 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
         // Also check if we stored it in request object during slot booking
         const provider_id = appointment.provider_id || request.provider_id;
         const facility_id = appointment.facility_id || request.facility_id;
-        
-        console.log(`📋 Appointment data for notification:`, {
-          appointment_id: appointment_id,
-          provider_id: provider_id,
-          facility_id: facility_id,
-          patient_name: appointment.patient_name,
-          scheduled_start: appointment.scheduled_start
-        });
 
         // If provider_id exists, notify that specific physician
         if (provider_id) {
-          console.log(`🔔 Provider assigned: ${provider_id}, creating notifications...`);
-          
           // Get provider role to check if it's a physician or nurse
           const [providerInfo] = await db.query(`
             SELECT role, full_name FROM users WHERE user_id = ?
@@ -1058,12 +907,8 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
             const providerRole = providerInfo[0].role;
             const providerName = providerInfo[0].full_name || 'Provider';
             
-            console.log(`📋 Provider role: ${providerRole}, name: ${providerName}`);
-            
             // Only notify if provider is physician
             if (providerRole === 'physician') {
-              console.log(`✅ Provider is a physician, creating notifications...`);
-              
               const appointmentDate = new Date(appointment.scheduled_start);
               const formattedDate = appointmentDate.toLocaleDateString('en-US', {
                 weekday: 'long',
@@ -1094,7 +939,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
               const { createNotification, createInAppMessage } = await import('./notifications.js');
 
               // Create in-app message for physician
-              console.log(`💬 Creating in-app message for physician ${provider_id}...`);
               const physicianMessage = await createInAppMessage({
                 sender_id: null, // System message
                 recipient_id: provider_id,
@@ -1105,14 +949,7 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                 priority: 'high'
               });
 
-              if (physicianMessage.success) {
-                console.log(`✅ In-app message created for physician ${provider_id}`);
-              } else {
-                console.error(`❌ Failed to create in-app message for physician:`, physicianMessage.error);
-              }
-
               // Create notification entry for physician
-              console.log(`📝 Creating notification entry for physician ${provider_id}...`);
               const physicianNotification = await createNotification({
                 recipient_id: provider_id,
                 patient_id: request.patient_id, // Include patient_id so staff can see this
@@ -1122,32 +959,8 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                 payload: JSON.stringify(physicianPayload)
               });
 
-              if (physicianNotification.success) {
-                console.log(`✅ Notification created successfully for physician ${provider_id}, notification_id: ${physicianNotification.notification_id}`);
-                
-                // Verify notification was actually inserted into database
-                try {
-                  const [verify] = await db.query(`
-                    SELECT notification_id, recipient_id, title, message, type, created_at
-                    FROM notifications
-                    WHERE notification_id = ?
-                  `, [physicianNotification.notification_id]);
-                  
-                  if (verify.length > 0) {
-                    console.log(`✅ Verified notification exists in database:`, verify[0]);
-                  } else {
-                    console.error(`❌ Notification was not found in database after creation!`);
-                  }
-                } catch (verifyError) {
-                  console.error(`❌ Error verifying notification in database:`, verifyError);
-                }
-              } else {
-                console.error(`❌ Failed to create notification for physician:`, physicianNotification.error);
-              }
-
               // Also emit real-time socket notification to ensure it's received
               if (io) {
-                console.log(`🔌 Emitting socket notification to physician ${provider_id}...`);
                 io.to(`user_${provider_id}`).emit('newNotification', {
                   type: 'appointment_assigned',
                   title: 'New Patient Appointment Scheduled',
@@ -1165,24 +978,12 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                   action: 'assigned',
                   status: 'confirmed'
                 });
-                
-                console.log(`✅ Socket notification sent to physician ${provider_id}`);
-              } else {
-                console.warn(`⚠️ Socket.IO (io) is not available, skipping real-time notification`);
               }
-            } else {
-              console.log(`⚠️ Provider role is ${providerRole}, not a physician. Skipping notification.`);
             }
-          } else {
-            console.error(`❌ Provider not found for user_id: ${provider_id}`);
           }
         } else {
           // No provider_id assigned yet - notify all physicians at the facility
-          console.log(`⚠️ No provider_id set for appointment ${appointment_id}, notifying all physicians at facility ${facility_id}`);
-          
           if (facility_id) {
-            console.log(`🔍 Looking for physicians at facility ${facility_id}`);
-            
             // Get all physicians assigned to this facility via doctor_assignments
             const [facilityPhysicians] = await db.query(`
               SELECT DISTINCT u.user_id, u.full_name, u.role, u.email
@@ -1193,16 +994,12 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                 AND da.facility_id = ?
             `, [facility_id]);
 
-            console.log(`📋 Found ${facilityPhysicians.length} physicians assigned to facility ${facility_id}`);
-
             // Also get all active physicians (in case facility-based filtering is too restrictive)
             const [allPhysicians] = await db.query(`
               SELECT user_id, full_name, role, email
               FROM users
               WHERE role = 'physician' AND status = 'active'
             `);
-
-            console.log(`📋 Found ${allPhysicians.length} total active physicians`);
 
             // Combine and deduplicate (prefer facility-specific ones)
             const physicianMap = new Map();
@@ -1220,9 +1017,6 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
             });
 
             const physiciansToNotify = Array.from(physicianMap.values());
-            console.log(`📧 Will notify ${physiciansToNotify.length} physicians:`, physiciansToNotify.map(p => ({ user_id: p.user_id, name: p.full_name })));
-
-            console.log(`📧 Notifying ${physiciansToNotify.length} physicians about new appointment`);
 
             // Import notification functions
             const { createNotification, createInAppMessage } = await import('./notifications.js');
@@ -1262,15 +1056,9 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                   body: physicianBody,
                   payload: physicianPayload,
                   priority: 'high'
-                });
+              });
 
-                if (physicianMessage.success) {
-                  console.log(`✅ In-app message created for physician ${physician.user_id}`);
-                } else {
-                  console.error(`❌ Failed to create in-app message for physician ${physician.user_id}:`, physicianMessage.error);
-                }
-
-                // Create notification entry for physician
+              // Create notification entry for physician
                 const physicianNotification = await createNotification({
                   recipient_id: physician.user_id,
                   patient_id: request.patient_id, // Include patient_id so staff can see this
@@ -1278,15 +1066,9 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                   message: `${appointment.patient_name} has an appointment scheduled on ${formattedDate}`,
                   type: 'appointment',
                   payload: JSON.stringify(physicianPayload)
-                });
+              });
 
-                if (physicianNotification.success) {
-                  console.log(`✅ Notification created for physician ${physician.user_id}`);
-                } else {
-                  console.error(`❌ Failed to create notification for physician ${physician.user_id}:`, physicianNotification.error);
-                }
-
-                // Emit real-time socket notification
+              // Emit real-time socket notification
                 if (io) {
                   io.to(`user_${physician.user_id}`).emit('newNotification', {
                     type: 'appointment_scheduled',
@@ -1304,27 +1086,17 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
                     action: 'created',
                     status: 'confirmed'
                   });
-                  
-                  console.log(`✅ Socket events sent to physician ${physician.user_id}`);
                 }
               } catch (notifErr) {
-                console.error(`Error notifying physician ${physician.user_id}:`, notifErr);
-                console.error('Error stack:', notifErr.stack);
+                // Error notifying physician (non-fatal)
               }
             }
-
-            console.log(`✅ Notified ${physiciansToNotify.length} physicians about appointment ${appointment_id}`);
-          } else {
-            console.log(`⚠️ No facility_id available, cannot notify physicians`);
           }
         }
       }
       } catch (physicianNotifError) {
-        console.error('Error sending physician notification (non-fatal):', physicianNotifError);
-        console.error('Error stack:', physicianNotifError.stack);
+        // Error sending physician notification (non-fatal)
       }
-    } else {
-      console.log('📧 Provider notification disabled (notify_provider = false)');
     }
 
     // Log audit
@@ -1345,17 +1117,11 @@ router.post('/:id/approve', authenticateToken, async (req, res) => {
       data: updated[0]
     });
   } catch (error) {
-    console.error('❌ Error approving appointment request:', error);
-    console.error('Error stack:', error.stack);
-    console.error('Request ID:', id);
-    console.error('User ID:', user_id);
-    console.error('User Role:', user_role);
-    
     // If transaction was started, rollback
     try {
       await db.query('ROLLBACK');
     } catch (rollbackError) {
-      console.error('Error during rollback:', rollbackError);
+      // Error during rollback
     }
     
     res.status(500).json({
@@ -1487,7 +1253,7 @@ router.post('/:id/decline', authenticateToken, async (req, res) => {
         }
       }
     } catch (notifError) {
-      console.error('Error sending decline notification (non-fatal):', notifError);
+      // Error sending decline notification (non-fatal)
     }
 
     // Notify case managers about the decline (for real-time refresh)
@@ -1520,7 +1286,7 @@ router.post('/:id/decline', authenticateToken, async (req, res) => {
         });
       }
     } catch (notifError) {
-      console.error('Error sending case manager decline notification (non-fatal):', notifError);
+      // Error sending case manager decline notification (non-fatal)
     }
 
     // Log audit
@@ -1541,7 +1307,6 @@ router.post('/:id/decline', authenticateToken, async (req, res) => {
       data: updated[0]
     });
   } catch (error) {
-    console.error('Error declining appointment request:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to decline appointment request',
@@ -1642,7 +1407,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       message: 'Appointment request cancelled successfully'
     });
   } catch (error) {
-    console.error('Error cancelling appointment request:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to cancel appointment request',

@@ -255,7 +255,7 @@ router.post('/', authenticateToken, async (req, res) => {
 });
 
 // Update inventory item (P4.4)
-router.put('/:id', async (req, res) => {
+router.put('/:id', authenticateToken, async (req, res) => {
   let userInfo = null;
 
   try {
@@ -267,6 +267,7 @@ router.put('/:id', async (req, res) => {
       reorder_level,
       supplier,
       cost_per_unit,
+      facility_id,
     } = req.body;
 
     // Get user info for audit logging
@@ -292,22 +293,82 @@ router.put('/:id', async (req, res) => {
 
     const oldValue = oldItem[0];
 
+    // Check if user has permission to update facility (admin, case_manager, nurse)
+    const userRole = req.user?.role?.toLowerCase();
+    const allowedRoles = ['admin', 'case_manager', 'nurse'];
+    const canUpdateFacility = allowedRoles.includes(userRole);
+
+    // If facility_id is provided, validate it and check permissions
+    if (facility_id !== undefined) {
+      if (!canUpdateFacility) {
+        return res.status(403).json({
+          success: false,
+          message: 'You do not have permission to update facility. Only admin, case_manager, and nurse can update facility.',
+        });
+      }
+
+      // Validate facility exists
+      const [facilityCheck] = await db.query(
+        'SELECT facility_id, facility_name FROM facilities WHERE facility_id = ?',
+        [facility_id]
+      );
+      if (facilityCheck.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Facility not found',
+        });
+      }
+    }
+
+    // Build dynamic query based on what fields are being updated
+    const updateFields = [];
+    const updateValues = [];
+
+    if (quantity_on_hand !== undefined) {
+      updateFields.push('quantity_on_hand = ?');
+      updateValues.push(quantity_on_hand);
+    }
+    if (unit !== undefined) {
+      updateFields.push('unit = ?');
+      updateValues.push(unit);
+    }
+    if (expiry_date !== undefined) {
+      updateFields.push('expiry_date = ?');
+      updateValues.push(expiry_date);
+    }
+    if (reorder_level !== undefined) {
+      updateFields.push('reorder_level = ?');
+      updateValues.push(reorder_level);
+    }
+    if (supplier !== undefined) {
+      updateFields.push('supplier = ?');
+      updateValues.push(supplier);
+    }
+    if (cost_per_unit !== undefined) {
+      updateFields.push('cost_per_unit = ?');
+      updateValues.push(cost_per_unit);
+    }
+    if (facility_id !== undefined && canUpdateFacility) {
+      updateFields.push('facility_id = ?');
+      updateValues.push(facility_id);
+    }
+
+    if (updateFields.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'No fields to update',
+      });
+    }
+
+    updateValues.push(id);
+
     const query = `
       UPDATE medication_inventory SET
-        quantity_on_hand = ?, unit = ?, expiry_date = ?, 
-        reorder_level = ?, supplier = ?, cost_per_unit = ?
+        ${updateFields.join(', ')}
       WHERE inventory_id = ?
     `;
 
-    await db.query(query, [
-      quantity_on_hand,
-      unit,
-      expiry_date,
-      reorder_level,
-      supplier,
-      cost_per_unit,
-      id,
-    ]);
+    await db.query(query, updateValues);
 
     // Check reorder_level alert: generate alert if quantity_on_hand <= reorder_level
     const alerts = [];
@@ -336,8 +397,35 @@ router.put('/:id', async (req, res) => {
       }
     }
 
+    // Get updated facility name if facility was changed
+    let newFacilityName = oldValue.facility_name;
+    if (facility_id !== undefined && facility_id !== oldValue.facility_id) {
+      const [newFacility] = await db.query(
+        'SELECT facility_name FROM facilities WHERE facility_id = ?',
+        [facility_id]
+      );
+      if (newFacility.length > 0) {
+        newFacilityName = newFacility[0].facility_name;
+      }
+    }
+
     // Log audit entry (D8)
     if (userInfo) {
+      const oldAuditValue = {
+        quantity_on_hand: oldValue.quantity_on_hand,
+        reorder_level: oldValue.reorder_level,
+        expiry_date: oldValue.expiry_date,
+        facility_id: oldValue.facility_id,
+        facility_name: oldValue.facility_name,
+      };
+      const newAuditValue = {
+        quantity_on_hand: quantity_on_hand !== undefined ? quantity_on_hand : oldValue.quantity_on_hand,
+        reorder_level: reorder_level !== undefined ? reorder_level : oldValue.reorder_level,
+        expiry_date: expiry_date !== undefined ? expiry_date : oldValue.expiry_date,
+        facility_id: facility_id !== undefined ? facility_id : oldValue.facility_id,
+        facility_name: newFacilityName,
+      };
+      
       await logAudit({
         user_id: userInfo.user_id,
         user_name: userInfo.user_name,
@@ -347,17 +435,9 @@ router.put('/:id', async (req, res) => {
         entity_type: 'medication_inventory',
         entity_id: id,
         record_id: id,
-        old_value: {
-          quantity_on_hand: oldValue.quantity_on_hand,
-          reorder_level: oldValue.reorder_level,
-          expiry_date: oldValue.expiry_date,
-        },
-        new_value: {
-          quantity_on_hand,
-          reorder_level,
-          expiry_date,
-        },
-        change_summary: `Updated inventory for ${oldValue.medication_name} at ${oldValue.facility_name}`,
+        old_value: oldAuditValue,
+        new_value: newAuditValue,
+        change_summary: `Updated inventory for ${oldValue.medication_name}${facility_id !== undefined && facility_id !== oldValue.facility_id ? ` - Facility changed from ${oldValue.facility_name} to ${newFacilityName}` : ` at ${oldValue.facility_name}`}`,
         ip_address: getClientIp(req),
         user_agent: req.headers['user-agent'],
         status: 'success',
@@ -370,7 +450,7 @@ router.put('/:id', async (req, res) => {
         inventory_id: id,
         action: 'updated',
         medication_id: oldValue.medication_id,
-        facility_id: oldValue.facility_id,
+        facility_id: facility_id !== undefined ? facility_id : oldValue.facility_id,
         quantity_on_hand: quantity_on_hand !== undefined ? quantity_on_hand : oldValue.quantity_on_hand,
         timestamp: new Date().toISOString()
       });

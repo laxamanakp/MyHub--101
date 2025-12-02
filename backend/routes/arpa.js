@@ -59,7 +59,6 @@ router.get('/patient/:patientId', authenticateToken, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error('Get ARPA score error:', error);
     res.status(500).json({
       success: false,
       message: 'Server error',
@@ -118,7 +117,6 @@ router.get('/patient/:patientId/history', authenticateToken, async (req, res) =>
       data: historyWithLevels,
     });
   } catch (error) {
-    console.error('Get ARPA history error:', error);
     res.status(500).json({
       success: false,
       message: 'Server error',
@@ -162,7 +160,6 @@ router.post('/patient/:patientId/calculate', authenticateToken, async (req, res)
       data: result,
     });
   } catch (error) {
-    console.error('Calculate ARPA score error:', error);
     res.status(500).json({
       success: false,
       message: 'Failed to calculate ARPA risk score',
@@ -221,7 +218,6 @@ router.get('/high-risk', authenticateToken, async (req, res) => {
       threshold,
     });
   } catch (error) {
-    console.error('Get high-risk patients error:', error);
     res.status(500).json({
       success: false,
       message: 'Server error',
